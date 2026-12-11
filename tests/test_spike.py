@@ -33,3 +33,10 @@ def test_spike_is_deterministic_and_respects_position_cap():
 def test_tape_stats_on_real_recording():
     s = tape_stats(FIX)
     assert s["trades"] > 1000 and 0 < s["trade_through_share"] < 1 and s["touch_bid_size_median"] > 0
+
+
+def test_markout_ci_brackets_the_mean_and_is_reproducible():
+    r = run(FIX, 100)
+    lo, hi = r.markout_ci95_bps[5]
+    assert lo <= r.markout_bps[5] <= hi
+    assert run(FIX, 100).markout_ci95_bps == r.markout_ci95_bps

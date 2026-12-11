@@ -89,7 +89,7 @@ def _cmd_spike(args) -> int:
         for lat in args.latency_ms:
             r = run(args.session, lat, max_pos=args.max_pos)
             out["latency"].append({"latency_ms": lat, "fills": len(r.fills), "fills_per_min": r.fills_per_min,
-                                   "markout_bps": r.markout_bps, "breakeven_maker_fee_bps": r.breakeven_maker_fee_bps})
+                                   "markout_bps": r.markout_bps, "markout_ci95_bps": r.markout_ci95_bps, "breakeven_maker_fee_bps": r.breakeven_maker_fee_bps})
     except SessionFormatError as e:
         print(f"{e}", file=sys.stderr)
         return EXIT_FAIL

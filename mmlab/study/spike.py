@@ -45,6 +45,7 @@ class SpikeResult:
     latency_ms: float
     fills: list[tuple[int, int, int]] = field(default_factory=list)  # (ts_ns, side ±1, price)
     markout_bps: dict[int, float | None] = field(default_factory=dict)
+    markout_ci95_bps: dict[int, tuple[float, float] | None] = field(default_factory=dict)
     fills_per_min: float = 0.0
     breakeven_maker_fee_bps: float | None = None
 
@@ -73,6 +74,28 @@ def _mid_series(session: Path):
 def _mid_at(ts, mids, t):
     i = bisect.bisect_right(ts, t) - 1
     return mids[i] if i >= 0 else None
+
+
+def block_bootstrap_ci(samples: list[tuple[int, float]], block_ns: int = 60_000_000_000,
+                       n_boot: int = 2000, seed: int = 0) -> tuple[float, float] | None:
+    """95% CI of the mean of (ts_ns, value) samples, resampling whole 1-minute blocks so that
+    serial correlation inside a minute is kept. Deterministic for a given seed."""
+    import random
+
+    blocks: dict[int, list[float]] = {}
+    for t, v in samples:
+        blocks.setdefault(t // block_ns, []).append(v)
+    groups = list(blocks.values())
+    if len(groups) < 2:
+        return None
+    rng = random.Random(seed)
+    means = []
+    for _ in range(n_boot):
+        pick = [groups[rng.randrange(len(groups))] for _ in groups]
+        n = sum(len(g) for g in pick)
+        means.append(sum(sum(g) for g in pick) / n)
+    means.sort()
+    return round(means[int(0.025 * n_boot)], 4), round(means[int(0.975 * n_boot) - 1], 4)
 
 
 def run(session: str | Path, latency_ms: float, max_pos: int = 5) -> SpikeResult:
@@ -142,8 +165,9 @@ def run(session: str | Path, latency_ms: float, max_pos: int = 5) -> SpikeResult
         for t, side, price in res.fills:
             m = _mid_at(ts, mids, t + h * 1_000_000_000)
             if m is not None and t + h * 1_000_000_000 <= ts[-1]:
-                vals.append(side * (m - price) / price * 1e4)
-        res.markout_bps[h] = round(sum(vals) / len(vals), 4) if vals else None
+                vals.append((t, side * (m - price) / price * 1e4))
+        res.markout_bps[h] = round(sum(v for _, v in vals) / len(vals), 4) if vals else None
+        res.markout_ci95_bps[h] = block_bootstrap_ci(vals)
     res.breakeven_maker_fee_bps = res.markout_bps.get(5)
     return res
 
