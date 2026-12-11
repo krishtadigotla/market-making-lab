@@ -140,3 +140,18 @@ def test_fill_rate_counts_only_lots_sent():
     rep = analyze_sim(r)
     assert rep.fill_rate == pytest.approx(r.fills["qty"].sum() / r.lots_sent)
     assert r.lots_sent - r.lots_unfilled == r.fills["qty"].sum()
+
+
+def test_external_log_with_gap_in_mids_is_rejected():
+    r = run(SMALL, 1)
+    gappy = r.steps[["step", "mid"]].drop(index=10)
+    with pytest.raises(ValueError, match="one row per step"):
+        analyze(r.fills, gappy, SMALL.latency)
+
+
+def test_external_fill_past_last_mid_is_rejected():
+    r = run(SMALL, 1)
+    fills = r.fills.copy()
+    fills.loc[fills.index[-1], "step"] = SMALL.T + 5
+    with pytest.raises(ValueError, match="fill step"):
+        analyze(fills, r.steps[["step", "mid"]], SMALL.latency)

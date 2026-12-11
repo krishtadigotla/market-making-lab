@@ -76,8 +76,13 @@ def analyze(
     lots_sent: int | None = None,
     quotes: pd.DataFrame | None = None,
 ) -> Report:
-    mid = mids.sort_values("step")["mid"].to_numpy(dtype=float)
+    mids = mids.sort_values("step")
+    if not np.array_equal(mids["step"].to_numpy(), np.arange(len(mids))):
+        raise ValueError("mids must have exactly one row per step 0..T")
+    mid = mids["mid"].to_numpy(dtype=float)
     T = len(mid) - 1
+    if len(fills) and not fills["step"].between(0, T).all():
+        raise ValueError("every fill step must lie within the mids' 0..T range")
     if q is None or cash is None:  # external log: rebuild from fills
         q, cash = rebuild_positions(fills, T)
 

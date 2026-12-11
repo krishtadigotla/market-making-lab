@@ -4,7 +4,7 @@ A market-making simulator with a price-time-priority order book, plus a fill-ana
 
 ```
 pip install -r requirements.txt
-pytest                      # 65 tests
+pytest                      # 74 tests
 streamlit run app.py        # interactive dashboard
 python experiments.py       # E1–E3 → results/
 python experiments.py --calibrate
@@ -68,7 +68,7 @@ Too tight and informed traders pick you off; too wide and noise flow dries up. T
 | noise | 2.69 | 3.04 | 3.35 | 3.55 | 3.56 |
 | informed | 2.83 | 1.32 | −0.61 | −2.55 | −2.87 |
 
-Markouts are measured from the fill price, so every fill starts near +half-spread (3 ticks). Informed fills fall below zero within about 10 steps, as the stale mid catches up to the value the informed trader already saw. Noise fills drift slightly *up*. When the inventory limit stops one side of quoting, informed flow can't keep hitting it, so the noise fills that remain skew toward the side that pays.
+Markouts are measured from the fill price, so every fill starts near +half-spread (3 ticks). Informed fills fall below zero within about 10 steps, as the stale mid catches up to the value the informed trader already saw. Noise fills drift slightly *up*, and only when informed traders are present (with no informed flow they stay flat at about +2.8). The market maker shows 1 lot per side, so when an informed trader takes the stale side first, noise orders on that side go unfilled. The noise fills that remain lean toward the side the mid is about to move in our favour.
 
 ## What I'd do next
 
