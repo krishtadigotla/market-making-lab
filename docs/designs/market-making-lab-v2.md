@@ -121,6 +121,20 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 
 **Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
 
+### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
+Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.
+- **What it offers:** L2 queue models (Market-By-Price only). `RiskAverseQueueModel` advances queue position only on trades at the price, so cancels come from the tail. The `Prob` family (power / log) advances on size decreases by a probability function with f(0)=0 and f(1)=1. Latency is set per asset, for example as a multiple of feed latency.
+- **Why not adopted:**
+  - **(1) Ordering.** Its input must be ordered by exchange timestamp, and its helpers re-sort events. Our determinism rests on replaying recorded release order without re-sorting, and our first recording shows trades and level2 never share a timestamp (level2 lags by ~30 ms). Re-sorting by exchange time would change which events a quote sees.
+  - **(2) Custom queue models.** These are Rust traits (`QueueModel`). Our three-model band, truth shadow book, and late-match undo would need a Rust fork.
+  - **(3) Shadow books.** Running three shadow books on identical decisions, live mode, and per-visitor sandboxes driven by user orders mid-run are not documented.
+  - **(4) Dependencies.** It adds a Rust/Numba toolchain for no feature we cannot build in Python at our message rates (~20 msg/s per symbol).
+- **Kept as reference:**
+  - Our pessimistic model = its RiskAverse rule.
+  - Our probabilistic model uses the same f(0)=0, f(1)=1 family.
+  - "Order latency = k × feed latency" is a useful Latency Lab cross-check.
+- **Not verified:** the docs do not state the exact power/log formulas or whether latency is applied in exchange time. A deeper read of the Rust source would settle both; it does not change the decision.
+
 ### Fill model (the core claim)
 - Coinbase `level2` is aggregated by price: no order IDs, cancels and fills are indistinguishable.
 - A resting paper order joins at the **back** of the visible size at its price, after the modelled order latency.
