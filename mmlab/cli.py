@@ -75,12 +75,13 @@ def _cmd_measure(args) -> int:
     from .feed.session import SessionFormatError
 
     try:
-        out = measure(args.session)
+        out = measure(args.session, set(args.conn) if args.conn else None)
     except SessionFormatError as e:
         print(f"{e}", file=sys.stderr)
         return EXIT_FAIL
     if args.write:
-        (Path(args.session) / "measurements.json").write_text(json.dumps(out, indent=2))
+        name = "measurements.json" if not args.conn else "measurements-conn" + "-".join(map(str, sorted(args.conn))) + ".json"
+        (Path(args.session) / name).write_text(json.dumps(out, indent=2))
     print(json.dumps(out, indent=None if args.json else 2))
     return EXIT_OK
 
@@ -144,6 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     m = sub.add_parser("measure", help="first-recording measurements for one session")
     m.add_argument("session", help="session directory")
     m.add_argument("--write", action="store_true", help="also write measurements.json into the session")
+    m.add_argument("--conn", type=int, action="append", help="only these connection numbers (repeatable)")
     m.add_argument("--json", action="store_true", help="single-line JSON")
     m.set_defaults(func=_cmd_measure)
     sp = sub.add_parser("spike", help="feasibility spike: crude pessimistic fill-on-trade-through sim at several latencies")

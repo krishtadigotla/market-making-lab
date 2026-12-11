@@ -24,6 +24,7 @@ from .stream import BOOK_DEPTH, CONFLATION_MS, STREAM_VERSION, FrameBuilder, err
 SPEED_MIN, SPEED_MAX = 0.25, 64.0
 STATUS_EVERY_S = 1.0
 BATCH = 256  # events read per blocking step
+MAX_PAUSE_NS = 5_000_000_000  # recorded pauses longer than this (host sleep, outage) replay as instant
 
 
 def session_summary(path: Path) -> dict:
@@ -152,6 +153,7 @@ class ReplaySession:
     async def _play(self) -> None:
         fb, it, pending = FrameBuilder(), replay_events(self.path), None
         anchor_wall = anchor_recv = None
+        prev_recv = 0
         last_status = 0.0
         await self.ws.send_json(self._status(fb))
         while True:
@@ -198,8 +200,9 @@ class ReplaySession:
                 continue
 
             for i, ev in enumerate(batch):
-                if anchor_wall is None:
+                if anchor_wall is None or ev.recv_ns - prev_recv > MAX_PAUSE_NS:
                     anchor_wall, anchor_recv = time.monotonic(), ev.recv_ns
+                prev_recv = ev.recv_ns
                 due = anchor_wall + (ev.recv_ns - anchor_recv) / 1e9 / self.speed
                 delay = due - time.monotonic()
                 if delay > 0:

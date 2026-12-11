@@ -360,3 +360,15 @@ def test_wall_gap_far_beyond_idle_timeout_is_labelled_as_sleep(tmp_path):
     res = asyncio.run(go())
     disc = next(r for r in iter_records(res.path) if r.get("marker") == "disconnect")
     assert disc["reason"].startswith("host sleep or stall")
+
+
+def test_measure_can_restrict_to_connections(tmp_path):
+    first = [hb(0, 0), l2(1, 0, [("bid", "100.00", "2")], "snapshot"), hb(5, 2)]  # gap -> reconnect
+    second = [hb(0, 10), l2(1, 10, [("bid", "100.00", "2")], "snapshot"), l2(2, 20, [("bid", "100.00", "1")])]
+    path = run_record(tmp_path, FakeFeed([first, second])).path
+    all_ = measure(path)
+    only1 = measure(path, {1})
+    assert all_["connections"] == "all" and only1["connections"] == [1]
+    assert only1["messages"] == {"heartbeats": 1, "l2_data": 2}
+    # the scripted messages carry 20:00 UTC timestamps but are received now, hours "late"
+    assert only1["delayed_delivery"]["messages_over_1s"] == 2

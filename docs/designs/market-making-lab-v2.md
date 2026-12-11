@@ -75,15 +75,24 @@ Alpaca WS (SPY IEX quotes/trades, news)  ────────┼─> Recorde
 - Front end: React + TypeScript + Vite; Lightweight Charts (Apache-2.0) for price/PnL series; custom canvas components for the depth ladder and markout heatmap.
 - `hftbacktest` is a reference for queue and latency model design; adopting it as a dependency is decided in eng review.
 
-### First-recording findings (preliminary, 2-minute smoke recording 2026-12-11; confirm on the 2-hour recording)
-Measured with `mmlab measure` on `sessions/20261211T202059Z-btc-usd` (BTC ≈ 46,470).
-- **`sequence_num` spans all channels by exactly 1 per connection** (2,910 checks, 0 breaks). This selects the sequence_num branch of Latency resolution: order by it within a symbol, one connection per symbol.
-- **level2 is batched:** update spacing in exchange time is p50 50 ms, p90 73 ms, min 1.7 ms. The effective book resolution is about 50 ms, so Latency Lab points below that cannot be resolved from the book.
-- **Trades and level2 never share an exchange timestamp** (exact share 0.0 over 1,937 trades). The nearest same-price drop lags its trade by p50 30 ms, p90 81 ms. The default 5 ms matching tolerance would match nothing; the tolerance must come from this distribution (about 100 ms+). Decide on the 2-hour data.
-- **Trade `side` is the maker side:** 80% of BUY prints are at the bid and 69% of SELL prints at the ask. A "BUY" print means a resting buyer was hit, so it consumes the **bid** queue.
+### First-recording findings (measured on the 2-hour recording, 2026-12-11)
+Session `sessions/20261211T202401Z-btc-usd`, BTC-USD (≈ 46,400). Status `complete`: 171,811 records, 0 sequence breaks within any connection.
+
+**Read this first: the host slept mid-recording.** The Mac idle-slept on battery from minute 70 to 114 (36.9 min asleep per `pmset`). The recorder's deadline used `time.monotonic()`, which stops during macOS sleep, so the run lasted 156.5 wall minutes instead of 120 (fixed in `8f77ef5`: wall-clock deadline, `caffeinate -i` while recording, sleep-labelled disconnects). Effects on the data:
+- **Hole:** minutes 70–89 have no data. 6 disconnects, every one flagged, and each reconnect starts from a fresh snapshot. The book is never silently wrong.
+- **Late delivery:** connection 5 (min 101–110) and the start of connection 6 received data that macOS had buffered while asleep, **minutes late** (p50 100 s). The data is complete and in order (TCP queued it; zero sequence breaks), so **exchange-time analysis (book, markouts, spike) is valid for the whole session**. Local receive times there are wrong, which corrupts feed-latency stats and makes a 1x replay freeze and then burst.
+- **Clean segment:** connection 0 = minutes 0–70, 94,354 messages, zero delayed deliveries. All latency and timing figures below come from it (`mmlab measure <session> --conn 0`). Counts and alignment cover the whole session where noted.
+- **Follow-up:** the plan's success criterion "a 2-hour live session with zero unflagged gaps" is met (every gap is flagged), but this is not a continuous 2 hours. Record a second session with the fixed recorder (Mac on power, lid open) before the multi-session CIs.
+
+**Findings** (clean segment unless noted; the 2-minute smoke values from earlier are confirmed):
+- **`sequence_num` spans all channels by exactly 1 per connection.** 171,791 checks, 0 breaks (whole session). Decision: sequence_num ordering within a symbol, one connection per symbol, as designed.
+- **level2 is batched at ~50 ms:** update spacing p50 50.3 ms, p90 76.7 ms, p99 131 ms, min 1.6 ms. **Decision:** the analysis mid grid is 50 ms (the measured granularity, under the 100 ms cap), and Latency Lab points below 50 ms are dropped as unresolvable. The grid is {50, 100, 250, 500, 1000} ms, which keeps ≥ 4 resolvable points.
+- **Trades and level2 never share an exchange timestamp:** exact share 0.0 over 59,334 trades (93,852 over the whole session). The nearest same-price drop lags its trade by p50 27 ms, p90 81 ms, p99 475 ms, and 3.9% of trades have no drop within 1 s. **Decision:** the matching tolerance is 100 ms of exchange time (covers p90 with margin; the 5 ms default would match nothing), with late matches handled by the E2 undo rule. Revisit if the probabilistic model's calibration shows sensitivity.
+- **Trade `side` is the maker side** (confirmed): BUY prints are at the bid 74% of the time and SELL prints at the ask 69%. The stream already converts to `aggressor`.
 - **Timestamps:** level2 `event_time` and trade `time` have microsecond precision (trailing zeros trimmed); the envelope has nanoseconds.
-- **Feed latency** (receive − exchange event time): p50 58 ms, p90 110 ms, p99 176 ms. This includes residual clock offset.
-- **Storage:** about 20.5 MB per hour of BTC-USD, compressed with zstd.
+- **Feed latency** (receive − envelope send time): p50 35 ms, p90 75 ms, p99 120 ms. Measured against event time: p50 57 ms, p99 174 ms. This includes residual clock offset, and after the wake an NTP step shifted latency by ≈ −26 ms.
+- **Storage:** 20.8 MB for the session, ≈ 8 MB per wall-hour. The 2-minute estimate of 20.5 MB/h was inflated by the 4 MB opening snapshot. A 10-minute replay fixture fits well under the 20 MB budget.
+- **Message rates (clean segment):** ≈ 18.8 level2 messages/s, ≈ 3.7 trade messages/s, 1 heartbeat/s.
 
 ### Backend → UI stream format v1 (backend lane, 2026-12-11; the UI builds against this)
 This is a frozen contract. A change bumps `v` and is written here first. Everything streamed comes from a real recording (REPLAY) or the live Coinbase feed (LIVE); the backend never synthesizes market data.
@@ -114,6 +123,7 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 
 **Implemented (backend lane, commit on `feat/v2-recorder`):** `python3 -m mmlab serve` serves the format above for REPLAY. Notes for the UI lane:
 - `GET /api/sessions` lists only finished recordings. A recording still in progress (`status: recording`) is hidden until it completes.
+- **Replay pacing** follows recorded receive time, but any recorded pause longer than 5 s (host sleep, outage) replays instantly; the preceding `gap` frame marks it. The 2-hour session `20261211T202401Z-btc-usd` contains a 19-minute hole at minute 70 and a late-delivered burst at minutes 101–111 (see First-recording findings). Expect a fast burst there at 1x, not a freeze.
 - CORS allows `http://localhost:*` and `http://127.0.0.1:*`, so a Vite dev server can connect directly.
 - **Seek:** `seek` restores the nearest checkpoint (the full book every 2 minutes of exchange time, in `<session>/checkpoints/`, git-ignored) and replays at most 2 minutes of recording (≈ 1 s). The server builds the index in the background the first time a session is opened (`python3 -m mmlab index <session>` does it by hand). Until it is ready, a seek fast-forwards from the start, at up to ≈ 40 s on a 2-hour session. The UI should show a "seeking…" state until the next `book` frame arrives.
 - A real 2-minute recording is committed at `fixtures/sessions/btc-usd-2m` for offline development: `python3 -m mmlab serve --sessions fixtures/sessions`.
