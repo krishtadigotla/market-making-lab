@@ -1,0 +1,22 @@
+# Fixed-point scales per product: prices are stored as integer multiples of 10^-price_decimals,
+# sizes as integer multiples of 10^-size_decimals. Any value with more decimals is rejected
+# loudly (MM-BOOK-002), never rounded.
+#
+# BTC-USD: measured on sessions/20261211T202059Z-btc-usd (max 2 price decimals, 8 size decimals).
+# ETH-USD, SOL-USD: assumed equal to BTC-USD until a recording confirms it; a wrong assumption
+# fails at parse time rather than corrupting the book.
+
+[BTC-USD]
+price_decimals = 2
+size_decimals = 8
+verified = true
+
+[ETH-USD]
+price_decimals = 2
+size_decimals = 8
+verified = false
+
+[SOL-USD]
+price_decimals = 2
+size_decimals = 8
+verified = false

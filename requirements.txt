@@ -6,3 +6,6 @@ streamlit>=1.40
 pytest>=8.0
 websockets>=14
 zstandard>=0.23
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sortedcontainers>=2.4

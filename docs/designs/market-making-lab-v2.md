@@ -95,14 +95,14 @@ This is a frozen contract. A change bumps `v` and is written here first. Everyth
 **Numbers.**
 - Prices and sizes are **decimal strings** (`"46471.13"`, `"0.00061227"`). They are exact, so the UI must not do float arithmetic on them for display.
 - Times are **integer microseconds since the Unix epoch**, in fields ending `_us`. That matches the exchange's precision and fits safely in a JS number.
-- `ts_exch_us` is exchange time. `release_pos` is the position in the session's release order (= the record `pos`): it is strictly increasing within a stream and is the replay/scrub key.
+- `ts_exch_us` is exchange time. `release_pos` is the position in the session's release order (= the record `pos`) and is the replay/scrub key. Within a stream it never decreases (a `book` frame carries the position at which it was sent; `status` frames may repeat a position). After a `seek` it restarts from the seek target.
 
 **Server → client frames.** Every frame is a JSON object with `v` (= 1) and `type`.
 
 | type | When | Fields |
 |---|---|---|
 | `hello` | first frame | `mode` (`"replay"`/`"live"`), `session` (same object as `/api/sessions`), `products`, `speed`, `book_depth` (levels per side in `book` frames, 25), `conflation_ms` (50) |
-| `book` | conflated: at most one per product per 50 ms of exchange time, sent only if the book changed | `product`, `release_pos`, `ts_exch_us`, `bids` `[[price, size], …]` best first, `asks` same, `best_bid`, `best_ask`, `mid` (decimal string or null), `spread` (string or null), `valid` (false between a gap and the next snapshot) |
+| `book` | trailing conflation: at most one per product per 50 ms window of exchange time, sent only if the book changed, once that product's next level2 update shows the window has closed (typical delay ≈ one level2 interval: p50 50 ms, p99 ≈ 120 ms measured). After a `seek`, one `book` per product is sent immediately | `product`, `release_pos`, `ts_exch_us`, `bids` `[[price, size], …]` best first, `asks` same, `best_bid`, `best_ask`, `mid` (decimal string or null), `spread` (string or null), `valid` (false between a gap and the next snapshot) |
 | `trades` | every market trade, never conflated (time & sales) | `product`, `release_pos`, `ts_exch_us`, `trades: [{id, ts_exch_us, price, size, aggressor}]`, where `aggressor` is `"buy"` or `"sell"` (**already converted** from Coinbase's maker-side `side`: a Coinbase `BUY` print → `aggressor: "sell"`) |
 | `status` | on every change, plus at least once per second | `feed` (`"replay"` / `"live"` / `"connecting"` / `"gap"` / `"stale"` / `"ended"`), `ts_exch_us`, `release_pos`, `latency_ms` (live only, otherwise null), `playing` (bool, replay), `speed`, `progress` (0–1, replay) |
 | `gap` | sequence gap or disconnect in the recording | `release_pos`, `ts_exch_us` (null if unknown), `reason`. The book is `valid: false` until the next snapshot |
@@ -111,6 +111,13 @@ This is a frozen contract. A change bumps `v` and is written here first. Everyth
 Reserved for the bot (shape decided when the execution sim lands; not emitted yet): `quotes`, `fill`, `pnl`, `risk`, `alert`.
 
 **Client → server frames (replay only).** `{"type":"control","action":"play"}` · `"pause"` · `{"action":"speed","value":4}` · `{"action":"seek","release_pos":N}`. A seek rebuilds the book from the last snapshot at or before `N` and then sends a fresh `book`.
+
+**Implemented (backend lane, commit on `feat/v2-recorder`):** `python3 -m mmlab serve` serves the format above for REPLAY. Notes for the UI lane:
+- `GET /api/sessions` lists only finished recordings. A recording still in progress (`status: recording`) is hidden until it completes.
+- CORS allows `http://localhost:*` and `http://127.0.0.1:*`, so a Vite dev server can connect directly.
+- `seek` currently fast-forwards from the session start: about 0.33 s per recorded minute, so up to about 40 s on a 2-hour session. A checkpoint index will make it near-instant; until then, show a "seeking…" state.
+- A real 2-minute recording is committed at `fixtures/sessions/btc-usd-2m` for offline development: `python3 -m mmlab serve --sessions fixtures/sessions`.
+- Run `pip install -r requirements.txt` first; it now includes fastapi, uvicorn, websockets, zstandard and sortedcontainers.
 
 **Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
 

@@ -11,3 +11,12 @@ Every error prints a code, what happened, and a `fix:` line. Codes are stable.
 | MM-SES-003 | Truncated or corrupt message stream | The recording was cut off mid-write; the records before the error are still valid |
 
 CLI exit codes: `0` ok · `1` runtime failure · `2` usage error · `3` interrupted (session saved with `status: interrupted`).
+
+| Code | Meaning | Fix |
+|---|---|---|
+| MM-BOOK-002 | A price or size has more decimals than `config/products.toml` allows | Check the product's increments and update `config/products.toml` |
+| MM-BOOK-003 | No fixed-point scale for a product | Add the product to `config/products.toml` |
+| MM-API-001 | Unknown session id on `/api/stream` | Pick an id from `GET /api/sessions` |
+| MM-API-002 | Live mode requested before it exists | Replay a recording with `?session=<id>` |
+| MM-API-003 | Bad control frame | Send `{"type":"control","action":"play"|"pause"|"speed"|"seek",...}` |
+| MM-API-004 | `mmlab serve` asked to bind a non-local address | Keep `127.0.0.1`, or pass `--allow-remote` |

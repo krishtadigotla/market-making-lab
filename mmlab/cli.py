@@ -67,6 +67,19 @@ def _cmd_measure(args) -> int:
     return EXIT_OK
 
 
+def _cmd_serve(args) -> int:
+    import uvicorn
+
+    from .api.server import create_app
+
+    if args.host not in ("127.0.0.1", "localhost") and not args.allow_remote:
+        print("MM-API-004: refusing to bind a non-local address without --allow-remote\n"
+              "fix: keep the default 127.0.0.1, or pass --allow-remote deliberately", file=sys.stderr)
+        return EXIT_USAGE
+    uvicorn.run(create_app(args.sessions), host=args.host, port=args.port, log_level="warning")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mmlab", description="Market-making lab: record, replay and study real order-book tape (paper only).")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -84,6 +97,12 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--write", action="store_true", help="also write measurements.json into the session")
     m.add_argument("--json", action="store_true", help="single-line JSON")
     m.set_defaults(func=_cmd_measure)
+    sv = sub.add_parser("serve", help="serve the session list and replay stream (stream format v1)")
+    sv.add_argument("--sessions", default="sessions", help="directory of recorded sessions")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8765)
+    sv.add_argument("--allow-remote", action="store_true", help="allow binding a non-local address")
+    sv.set_defaults(func=_cmd_serve)
     return p
 
 
