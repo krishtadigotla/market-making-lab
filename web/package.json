@@ -6,7 +6,7 @@
   "packageManager": "npm@11.13.0",
   "scripts": {
     "tokens": "node scripts/gen-tokens.mjs",
-    "api": "python3 server/sessions_server.py --sessions \"${MMLAB_SESSIONS:-../sessions}\"",
+    "api": "cd .. && python3 -m mmlab serve --sessions \"${MMLAB_SESSIONS:-sessions}\"",
     "dev": "npm run tokens && vite",
     "build": "npm run tokens && tsc -b && vite build",
     "typecheck": "npm run tokens && tsc -b",

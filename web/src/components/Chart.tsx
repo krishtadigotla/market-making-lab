@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import type { GapWindow, SeriesPoint } from '../lib/replay';
+import type { GapWindow, SeriesPoint } from '../lib/stream';
+import { group } from '../lib/decimal';
 import { px, utc } from '../lib/format';
+
+type Pt = Exclude<SeriesPoint, { brk: true }>;
+const isPt = (p: SeriesPoint): p is Pt => !('brk' in p);
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 type Props = { series: SeriesPoint[]; gaps: GapWindow[]; time: number; start: number; windowMs: number | null };
 
-/** Mid and microprice from the recorded book, drawn up to the playhead only (no look-ahead). */
+/** Mid and microprice from the streamed book frames received so far (no look-ahead). Breaks at gaps and seeks. */
 export function Chart({ series, gaps, time, start, windowMs }: Props) {
   const wrap = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
-  const [hover, setHover] = useState<{ x: number; y: number; p: SeriesPoint } | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; p: Pt } | null>(null);
   const geom = useRef<{ X: (t: number) => number; t0: number; t1: number; pw: number } | null>(null);
 
   useEffect(() => {
@@ -34,11 +38,11 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     let lo = 0, hi = series.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (series[m].t < t0) lo = m + 1; else hi = m; }
     let end = lo; while (end < series.length && series[end].t <= t1) end++;
-    const pts = series.slice(Math.max(0, lo - 1), end);
+    const seg = series.slice(Math.max(0, lo - 1), end), pts = seg.filter(isPt);
     ctx.font = '11px "IBM Plex Mono", ui-monospace, monospace';
     if (pts.length < 2) {
       ctx.fillStyle = col.muted; ctx.textAlign = 'center';
-      ctx.fillText(series.length ? 'Waiting for the first valid two-sided book…' : 'No valid book in this recording', W / 2, H / 2);
+      ctx.fillText(series.length ? 'Not enough streamed book frames in this window yet' : 'Waiting for the first valid two-sided book…', W / 2, H / 2);
       return;
     }
     let yLo = Infinity, yHi = -Infinity;
@@ -56,14 +60,22 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     for (let t = Math.ceil(t0 / tstep) * tstep; t <= t1; t += tstep) { const x = Math.round(X(t)) + 0.5; ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke(); ctx.fillText(utc(t).slice(0, 8), x, H - 4); }
     // gap windows
     for (const g of gaps) {
-      const a = X(Math.max(g.t0, t0)), b = X(Math.min(g.t1 ?? t1, t1)); if (b < 0 || a > pw) continue;
+      const a = X(Math.max(g.t0 ?? t0, t0)), b = X(Math.min(g.t1 ?? t1, t1)); if (b < 0 || a > pw) continue;
+      if (g.t0 == null) continue;
       ctx.globalAlpha = 0.14; ctx.fillStyle = col.alert; ctx.fillRect(a, padT, Math.max(2, b - a), ph); ctx.globalAlpha = 1;
       ctx.fillStyle = col.alert; ctx.textAlign = 'left'; ctx.fillText('gap', a + 3, padT + 12);
     }
     const line = (key: 'mid' | 'micro', color: string, w: number, dash: number[]) => {
       ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = w; ctx.beginPath();
-      pts.forEach((p, i) => { const x = Math.max(0, X(p.t)), y = Y(p[key]); if (i) { ctx.lineTo(x, Y(pts[i - 1][key])); ctx.lineTo(x, y); } else ctx.moveTo(x, y); });
-      ctx.lineTo(X(t1), Y(pts[pts.length - 1][key])); ctx.stroke(); ctx.setLineDash([]);
+      let prev: Pt | null = null;
+      for (const p of seg) {
+        if (!isPt(p)) { prev = null; continue; } // gap or seek: lift the pen
+        const x = Math.max(0, X(p.t)), y = Y(p[key]);
+        if (prev) { ctx.lineTo(x, Y(prev[key])); ctx.lineTo(x, y); } else ctx.moveTo(x, y);
+        prev = p;
+      }
+      if (prev) ctx.lineTo(X(t1), Y(prev[key]));
+      ctx.stroke(); ctx.setLineDash([]);
     };
     line('micro', col.muted, 1, [4, 3]);
     line('mid', col.text, 1.5, []);
@@ -71,7 +83,7 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     const last = pts[pts.length - 1], ly = Y(last.mid);
     ctx.fillStyle = col.ground; ctx.fillRect(pw + 1, ly - 9, padR - 2, 18);
     ctx.strokeStyle = col.text; ctx.strokeRect(pw + 1.5, ly - 8.5, padR - 3, 17);
-    ctx.fillStyle = col.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(px(last.mid, 3), pw + 6, ly);
+    ctx.fillStyle = col.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(group(last.midS), pw + 6, ly);
   }, [series, gaps, time, start, windowMs, size]);
 
   const onMove = (e: React.MouseEvent) => {
@@ -82,16 +94,17 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     let lo = 0, hi = series.length - 1;
     if (hi < 0 || series[0].t > t) { setHover(null); return; }
     while (lo < hi) { const m = (lo + hi + 1) >> 1; if (series[m].t <= t) lo = m; else hi = m - 1; }
-    setHover({ x, y: e.clientY - r.top, p: series[lo] });
+    const p = series[lo];
+    setHover(isPt(p) ? { x, y: e.clientY - r.top, p } : null);
   };
 
-  const lastPt = (() => { let i = series.length - 1; while (i >= 0 && series[i].t > time) i--; return i >= 0 ? series[i] : null; })();
+  const lastPt = (() => { for (let i = series.length - 1; i >= 0; i--) { const p = series[i]; if (isPt(p) && p.t <= time) return p; } return null; })();
   return (
     <div ref={wrap} className="chartwrap">
-      <canvas ref={cv} role="img" aria-label={lastPt ? `Mid ${px(lastPt.mid, 3)} at ${utc(lastPt.t)} UTC` : 'Chart: no valid book yet'} onMouseMove={onMove} onMouseLeave={() => setHover(null)} />
+      <canvas ref={cv} role="img" aria-label={lastPt ? `Mid ${group(lastPt.midS)} at ${utc(lastPt.t)} UTC` : 'Chart: no valid book yet'} onMouseMove={onMove} onMouseLeave={() => setHover(null)} />
       {hover && (
         <div className="tip" style={{ left: Math.min(hover.x + 12, size.w - 190), top: hover.y + 12 }}>
-          {utc(hover.p.t)} · mid {px(hover.p.mid, 3)}<br />microprice {px(hover.p.micro, 3)}
+          {utc(hover.p.t)} · mid {group(hover.p.midS)}<br />microprice {group(hover.p.microS)}
         </div>
       )}
     </div>
