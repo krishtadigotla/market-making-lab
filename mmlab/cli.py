@@ -23,8 +23,22 @@ def parse_duration(text: str) -> float:
     return sum(float(n) * mult[u] for n, u in parts)
 
 
+def _keep_awake() -> "subprocess.Popen | None":
+    """On macOS, prevent idle sleep for this process's lifetime (caffeinate -i -w <pid>).
+    A closed laptop lid still sleeps; the recorder then flags the hole as a gap."""
+    import os
+    import shutil
+    import subprocess
+
+    if sys.platform != "darwin" or not shutil.which("caffeinate"):
+        return None
+    return subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+
+
 def _cmd_record(args) -> int:
     from .feed.recorder import record
+
+    awake = None if args.allow_sleep else _keep_awake()
 
     async def run():
         stop = asyncio.Event()
@@ -36,8 +50,12 @@ def _cmd_record(args) -> int:
     try:
         res = asyncio.run(run())
     except FileExistsError as e:
+        if awake:
+            awake.terminate()
         print(f"MM-REC-002: session directory already exists: {e.filename}\nfix: choose another --out", file=sys.stderr)
         return EXIT_FAIL
+    if awake:
+        awake.terminate()
     m = res.meta
     summary = {k: m.get(k) for k in ("status", "records", "connections", "gaps", "disconnects", "counts")}
     summary["path"] = str(res.path)
@@ -120,6 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--out", default="sessions", help="parent directory for the session (default sessions/)")
     r.add_argument("--max-retries", type=int, default=8, help="consecutive reconnect failures before giving up")
     r.add_argument("--json", action="store_true", help="machine-readable summary")
+    r.add_argument("--allow-sleep", action="store_true", help="macOS: do not hold a caffeinate idle-sleep assertion")
     r.set_defaults(func=_cmd_record)
 
     m = sub.add_parser("measure", help="first-recording measurements for one session")
