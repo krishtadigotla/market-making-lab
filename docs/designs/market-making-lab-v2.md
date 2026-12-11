@@ -148,7 +148,72 @@ Public trades carry no counterparty identity, so live fills are grouped by obser
 ### UI — screens and panels
 Wireframe: ~/.gstack/projects/krishtadigotla-proj1/krishtadigotla-feat-market-making-lab-sketch-20261210-233945.png (structure only; visual style decided in design review).
 
-Top bar: wordmark · symbol picker (BTC-USD, ETH-USD, SOL-USD; SPY with a "signals only" badge) · tabs **Live · Replay · Latency Lab · Headlines · Me vs Bot · Risk · Queries** · Ask (⌘K, available everywhere) · feed status (latency, sequence ok/gap) · clock.
+**Visual direction (design review 4A, approved 2026-12-11): quiet desk instrument.** Dark because of the use scene (long sessions at a desk, multi-monitor), not because of the category. Graphite ground (not pure black); 1px hairline dividers between panes instead of cards; no glow, gradients or decorative shadows; 2px corner radius at most. Colour carries meaning only (bid/ask, PnL, alerts), plus one restrained accent for "ours" (our quotes, our fills, selection).
+
+**Colour meanings (design review 5A, approved 2026-12-11):** each colour means one thing.
+- **Side:** bid = blue, ask = orange. Never used for good or bad.
+- **Outcome:** PnL and markouts = green / red, always with a +/− sign.
+- **Alerts:** amber only. The halted bar is the only red surface.
+- **"Ours":** one teal accent (no violet), for our quotes, fills and selection.
+Meaning never relies on colour alone: signs and side labels carry it too, which keeps it colourblind-safe.
+
+**Typography (design review 5B, approved 2026-12-11):** IBM Plex Sans for labels and UI text. IBM Plex Mono with tabular figures for every number, right-aligned. Both fonts are OFL-licensed and self-hosted. Type scale 11 / 12 / 13 / 16 / 24 px. Table rows are 20 px high, on a 4 px spacing grid.
+
+**Design system (design review 5C, approved 2026-12-11):** `DESIGN.md` at the repo root is the single source of these tokens, which include exact hex values and the measured contrast for each. The web app generates its CSS variables from `DESIGN.md`, and a test checks every text/background pair against WCAG AA.
+
+**Hotkeys (design review 6A, approved 2026-12-11):** B / S = limit buy / sell at best bid / ask; Shift+B / Shift+S = market buy / sell; C = cancel last; Shift+C = cancel all; KILL = Shift+Esc (design review 6A-1; no confirmation, same on every OS, no clash with ⌘K / Ctrl+K); Space = pause / play replay; ← / → = step; J / K = next / previous fill; Esc = close panel; ? = hotkey sheet. Every focusable control is reachable by Tab and shows a visible focus ring in the `ours` colour.
+
+**Small screens (design review 6B, approved 2026-12-11):**
+- **Below 1024 px:** a single-column monitor view. Top to bottom: the strip (PnL band, inventory, feed), the chart with fills, then the fills tape. The ladder and order ticket are hidden, and a banner reads "Full terminal on desktop".
+
+**Screen readers (design review 6C, approved 2026-12-11):**
+- **Landmarks:** every pane is an ARIA landmark: top bar, strip, ladder, chart and tapes.
+- **Live region:** the strip and the alerts sit in a polite live region. It announces state changes only (fills, alerts, kill switch), never price ticks.
+- **Chart:** has a text summary.
+- **Ladder:** a labelled grid.
+- **CI check:** axe runs in CI and fails on serious violations.
+
+**Ladder motion (design review 7A, approved 2026-12-11):**
+- **Redraw rate:** 10–20 Hz, matching the conflated stream.
+- **Size changes:** a 150 ms background tint in the bid or ask colour at 15%. No flashing text.
+- **Recentring:** only when the mid leaves the middle third, or when the user presses R.
+- **Motion elsewhere:** used only for state changes.
+
+**Timestamps (design review 7B, approved 2026-12-11):** every time in the UI is Coinbase exchange time in UTC with milliseconds (14:02:17.412), matching recordings and replay. Fill detail also shows the local receive time and the latency between the two.
+- **Touch:** targets are at least 44 px.
+- **1024–1279 px (design review 7C):** ladder, chart and bottom tapes stay. The right rail collapses into one pane with small tabs. The strip stays fully visible.
+- **1280 px and up:** the full grid.
+
+**Navigation (design review 1A, approved 2026-12-11; replaces the 7-tab bar):** two views plus an always-visible strip and a command palette.
+- **Top bar:** wordmark · symbol picker · view switch **Terminal | Lab** · source badge **LIVE** or **REPLAY** (always shown; the hosted demo always reads REPLAY) · feed status (latency, sequence ok/gap) · UTC clock · ⌘K.
+- **Status strip (every view, never hidden):** PnL band (min … max, primary model bold) · inventory vs limit · fill count · alert count · **KILL** button with a fixed hotkey. Clicking the strip opens the **Risk drawer** (positions across symbols, notional, per-symbol PnL, limits, feed health).
+- **Terminal:** the Live panels below, with a LIVE/REPLAY source switch and a scrubber in REPLAY. **Me vs Bot** is a REPLAY mode, not a tab.
+- **Lab:** Latency study, Headlines study and calibration results.
+- **⌘K palette:** saved Queries first, then Ask (when it ships).
+**First screen and hosting (design review 1B, approved 2026-12-11):** this is a working paper-trading product, not a demo. It opens on the **Terminal in LIVE**, with the bot quoting and paper-filling BTC-USD against the real Coinbase book. The hosted copy runs live on a small always-on server using the public Coinbase feed (no key; a few $/month). If the feed is unreachable, it falls back to the latest recording with the **REPLAY** badge, never labelled LIVE. This supersedes "the hosted demo must work with no live feed": the replay fallback keeps that guarantee. Lab holds the latency study as a product feature.
+Tab names used elsewhere in this doc (Live, Replay, Latency Lab, Headlines, Me vs Bot, Risk, Queries) now refer to these locations.
+
+**Terminal layout (design review 1C, approved 2026-12-11):** chart-anchored grid, desktop minimum 1440 px wide with a 1280 px fallback.
+```
++-------------------------------------------------------------------------------+
+| mmlab  BTC-USD v  [Terminal|Lab]  LIVE  Coinbase 38ms seq ok   14:02:17  ⌘K   |
+| PnL +$412 … +$688 (prob +$540) | inv +0.42/2.0 BTC | fills 37 | alerts 1 [KILL]|
++-------------+-------------------------------------------+---------------------+
+| LADDER      | CHART (anchor, ~55% width)                | PnL waterfall       |
+| fixed 280px | mid · fair value · quote band · fills     | inventory bar       |
+| click=order | coloured by 5 s markout · headline marks  | markout curves      |
+|             |                                           | desk metrics        |
++-------------+-------------------------------------------+---------------------+
+| fills tape            | time & sales           | alerts / event log   (25%)  |
++-------------------------------------------------------------------------------+
+```
+Priority: 1st the chart, 2nd the ladder, 3rd the right rail, then the bottom tapes. The inventory and realized-vol "gauges" are horizontal bars with numbers, not dials. The paper order ticket docks under the ladder.
+
+**Fill detail (design review 3A, approved 2026-12-11):** clicking a fill (chart marker or tape row) swaps the right rail to that fill: queue position at fill under all three models, markout curve 1–30 s, PnL split (spread capture / adverse selection / fee) and the book snapshot at fill time. Esc or the × returns to the rail. Works the same in LIVE and REPLAY.
+
+**Session lifecycle (design review 3B, approved 2026-12-11):** the strip shows the session clock and a ● REC indicator while recording, plus a Start / Stop session button. On Stop, a summary sheet shows the PnL band, edge per fill (bps), fill count, max drawdown, the worst 3 fills (each opens its fill detail), and fees by tier, with "Open in Replay" and "Export JSON". Replay lists past sessions.
+
+**Hosted visitors (design review 3C, approved 2026-12-11):** every visitor watches the shared live bot. A visitor's own paper orders, KILL and parameter changes run in a **private sandbox book** tied to their browser session (same live feed, same three queue models) and never touch the shared bot; the strip labels it "YOUR SANDBOX". The owner controls the shared bot (Start/Stop, KILL, parameters) behind a login. Engineering follow-up: per-visitor sandbox cap and idle expiry.
 
 Live view:
 - **Clickable price ladder (DOM):** bid/ask sizes, cumulative depth, spread and mid, our resting quotes highlighted with queue-ahead shown as a range across the three models; click a price to place a paper order.
@@ -172,6 +237,23 @@ Other tabs:
 - **Guided tour (built only if the owner picks a guided-tour demo format at the presentation-options step):** ~60 s replay of one jump episode with stops at the ladder, quote band, an adverse fill, the PnL band and the latency curve; skippable. Test: every stop renders against the replay fixture with no network.
 
 States to design: connecting, live, feed gap / resnapshot, market closed (SPY), no recording yet, empty session (no fills), kill switch engaged.
+
+**State spec (design review 2A, approved 2026-12-11):** what the user sees in each state.
+
+| State | What the user sees |
+|---|---|
+| Connecting | Panels show skeleton rows in place; feed pill "Connecting to Coinbase…" (amber); KILL already active |
+| Live | Feed pill green with latency; source badge LIVE |
+| Coinbase feed gap / resnapshot | Amber banner "Feed gap 0.4 s — resnapshotting; quotes pulled"; gap window shaded on the chart; fills in it excluded and marked |
+| App server disconnected | Red banner "Disconnected from mmlab server — reconnecting (3)…"; every number dims to 40% with "stale since 14:02:17" so nothing looks live |
+| Stale (no update > 2 s) | Feed pill amber with seconds since last update |
+| Kill switch engaged | Full-width red bar "QUOTING HALTED · time · reason"; our quotes removed from the ladder; Resume requires confirmation |
+| Empty session (no fills) | Fills tape: "No fills yet — the bot is quoting <bid> / <ask>; fills happen when trades consume the queue ahead"; markouts "need ≥ 5 fills" |
+| No recording yet / replay loading | Replay picker: "No recordings — run `mmlab record`"; loading shows a progress bar plus the session name |
+| Lab not computed | "Run `mmlab lab` to compute the latency study (~N min)" plus the last result's date if any |
+| Calibration inconclusive / failing | Amber / red badge on every PnL band, linking to the calibration result |
+| Watch-only symbol (ETH/SOL before their slice; design review 2B) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes BTC"; PnL and markout panels say "bot not quoting this symbol" |
+| Market closed (SPY, Headlines slice) | SPY row greyed with "market closed — next open <time>" |
 
 ### Scope: core vs next slices
 **Core (v2 is not done without these):** recorder; book builder with integrity checks; live + replay event source; strategy with microprice and inventory skew; execution sim (latency, queue bounds, fees, limits, kill switch); time-based analysis layer with fees on live fills plus realized/unrealized and desk metrics; FastAPI stream; terminal with ladder, chart, PnL card, inventory and vol gauges, markouts, fills tape, time & sales, event log, paper order ticket, symbol picker, Positions & Risk with kill switch; Replay tab; hosted replay demo.
@@ -990,17 +1072,67 @@ These override the Implementation plan text where they conflict.
 | 20 | Eng | M5 in-house queue engine | taste d6 | P3 | doesn't fit hftbacktest loop | 1-day spike |
 | 21 | Eng | Test plan: 11 required tests | mechanical | P1 | regression net | — |
 
+## Design Review Completion Summary
+`/plan-design-review`, 2026-12-11. All 7 passes. One independent Claude design reviewer; Codex unavailable. No mockups were generated because no image API key is configured.
+
+```
+  +====================================================================+
+  |         DESIGN PLAN REVIEW — COMPLETION SUMMARY                    |
+  +====================================================================+
+  | System Audit         | no DESIGN.md (now created); UI scope: full  |
+  | Step 0               | 3/10 initial; all 7 dimensions              |
+  | Pass 1  (Info Arch)  | 4/10 → 9/10 after fixes                     |
+  | Pass 2  (States)     | 3/10 → 9/10 after fixes                     |
+  | Pass 3  (Journey)    | 4/10 → 9/10 after fixes                     |
+  | Pass 4  (AI Slop)    | 4/10 → 8/10 after fixes                     |
+  | Pass 5  (Design Sys) | 1/10 → 9/10 after fixes                     |
+  | Pass 6  (Responsive) | 1/10 → 9/10 after fixes                     |
+  | Pass 7  (Decisions)  | 3 resolved, 0 deferred                      |
+  +--------------------------------------------------------------------+
+  | NOT in scope         | written (4 items)                           |
+  | What already exists  | written                                     |
+  | TODOS.md updates     | 1 item (Lab view layout)                    |
+  | Approved Mockups     | 0 generated (no image key), 0 approved      |
+  | Decisions made       | 19 added to plan                            |
+  | Decisions deferred   | 1 (Lab view layout → TODOS.md)              |
+  | Overall design score | 1/10 → 8/10                                 |
+  +====================================================================+
+```
+
+**Journey storyboard**
+| Step | User does | User feels | Plan specifies? |
+|---|---|---|---|
+| 1 | Opens the URL | "This is real": live book, LIVE badge | Yes (1B, 1C) |
+| 2 | Scans the strip | "It knows what matters" | Yes (1A) |
+| 3 | Watches green/red fills | Gets the adverse-selection story | Yes |
+| 4 | Clicks a red fill | Wants the why | Yes (3A) |
+| 5 | Places a paper order | Control, speed | Yes (6A, 3C sandbox) |
+| 6 | Opens Lab | "Research, not just UI" | Partly (Lab layout in TODOS) |
+| 7 | Ends the session | Wants a takeaway | Yes (3B) |
+
+**Outside voice:** an independent Claude subagent found 2 critical issues (kill switch behind a tab; a "Live" tab running a replay), 5 high and 1 medium. All 7 litmus checks came back NO and 4 hard rejections were flagged. Every one was folded into passes 1–7. Codex was unavailable (model setting), so this is single-model coverage.
+
+**NOT in scope:** user-resizable docking panels (1C; fixed grid is enough); user-rebindable hotkeys (6A); a full phone/tablet trading UI (6B; monitor view only); a guided tour (still gated on the presentation-options step, d1a).
+
+**What already exists:** the wireframe (structure reused for the 1C grid); v1's Streamlit app is replaced, not reused; there is no front-end code yet; DESIGN.md is now the token source.
+
+**Implementation tasks (design):** T20–T28 cover the shell and strip, the Terminal grid, live hosting, visitor sandboxes, the state spec, fill detail and session summary, DESIGN.md tokens with a contrast test, hotkeys and accessibility, and the calm ladder and timestamps.
+
+### Unresolved Decisions
+- Lab view layout: deferred to TODOS.md by owner decision; spec it before the Lab UI step.
+
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
 |--------|---------|-----|------|--------|----------|
-| CEO Review | `/plan-ceo-review` (via /autoplan) | Scope & strategy | 1 | ISSUES OPEN | 9 findings, 6 accepted, 4 pending owner (C1, C5, C7, C8) |
-| Outside Review | codex (all phases) | Independent 2nd opinion | 3 | unavailable | MODEL_UNUSABLE (gpt-6.2-astra) |
-| Eng Review | `/plan-eng-review` (via /autoplan) | Architecture & tests (required) | 1 | ISSUES OPEN | 16 issues, 0 critical gaps |
-| Design Review | `/plan-design-review` | UI/UX gaps | 0 | skipped | autoplan scope tool found no UI scope; recommended separately |
-| DX Review | `/plan-devex-review` (via /autoplan) | Developer experience gaps | 1 | ISSUES OPEN | score: 3/10 → 7/10, TTHW: ≥2 h → <5 min |
+| CEO Review | `/plan-ceo-review` (via /autoplan) | Scope & strategy | 1 | issues_open | 8 proposals, 6 accepted, 2 deferred |
+| Outside Review | Codex (autoplan CEO/DX/Eng; design) | Independent 2nd opinion | 4 | unavailable | — |
+| Eng Review | `/plan-eng-review` (via /autoplan) | Architecture & tests (required) | 1 | issues_open | 16 issues, 0 critical gaps |
+| Design Review | `/plan-design-review` | UI/UX gaps | 1 | issues_open | score: 1/10 → 8/10, 19 decisions |
+| DX Review | `/plan-devex-review` (via /autoplan) | Developer experience gaps | 1 | issues_open | score: 3/10 → 7/10, TTHW: ≥2 h → <5 min |
 
-**OUTSIDE COVERAGE:** codex — CEO, DX and Eng phases all unavailable (MODEL_UNUSABLE). No completed external review; single-voice coverage only.
-**VERDICT:** Owner approved with recommended changes (gate 2026-12-11). Reviews remain ISSUES OPEN as mapped work (tasks T1–T19); single-voice coverage only.
+- **OUTSIDE COVERAGE:** Codex was unavailable in every phase (CEO, DX, Eng and design) because the configured model isn't usable on this account. The design phase used a native Claude subagent only. That native result does not count as outside coverage.
+- **VERDICT:** No review CLEAR. CEO, Eng and DX findings are mapped to tasks T1–T19 and the owner gate approved the plan. The design review added T20–T28. Its new flows (live hosting, per-visitor sandbox, owner login) change the architecture, so eng review required: re-run /plan-eng-review on these additions.
 
-NO UNRESOLVED DECISIONS
+**UNRESOLVED DECISIONS:**
+- Lab view layout (deferred to TODOS.md)

@@ -64,4 +64,12 @@
 - **Context:** deferred in the 2026-12-11 DX review; until then replay refuses with a clear MM-SES code.
 - **Depends on:** session-format spec with `schema_version`.
 
+### Lab view layout (v2 design debt)
+- **What:** Specify the Lab view layout. The anchor is a one-line finding plus the latency-vs-PnL curve with its band. Next to it go the study list (Latency, Headlines, calibration) and the calibration badge.
+- **Why:** The design review (2026-12-11) fixed the Terminal layout but not Lab's. Left open, the implementer will guess the hierarchy for the project's headline result.
+- **Pros:** Lab is the research proof recruiters ask about, so a clear layout makes the result land.
+- **Cons:** A design round that isn't needed until the Lab UI step.
+- **Context:** The study ships first as static charts plus a README note (gate d2a). The Lab UI comes after the terminal. Use DESIGN.md tokens.
+- **Depends on:** the offline Latency Lab results existing.
+
 ## Completed
