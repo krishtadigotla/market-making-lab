@@ -75,6 +75,16 @@ Alpaca WS (SPY IEX quotes/trades, news)  ────────┼─> Recorde
 - Front end: React + TypeScript + Vite; Lightweight Charts (Apache-2.0) for price/PnL series; custom canvas components for the depth ladder and markout heatmap.
 - `hftbacktest` is a reference for queue and latency model design; adopting it as a dependency is decided in eng review.
 
+### First-recording findings (preliminary, 2-minute smoke recording 2026-12-11; confirm on the 2-hour recording)
+Measured with `mmlab measure` on `sessions/20261211T202059Z-btc-usd` (BTC ≈ 46,470).
+- **`sequence_num` spans all channels by exactly 1 per connection** (2,910 checks, 0 breaks). This selects the sequence_num branch of Latency resolution: order by it within a symbol, one connection per symbol.
+- **level2 is batched:** update spacing in exchange time is p50 50 ms, p90 73 ms, min 1.7 ms. The effective book resolution is about 50 ms, so Latency Lab points below that cannot be resolved from the book.
+- **Trades and level2 never share an exchange timestamp** (exact share 0.0 over 1,937 trades). The nearest same-price drop lags its trade by p50 30 ms, p90 81 ms. The default 5 ms matching tolerance would match nothing; the tolerance must come from this distribution (about 100 ms+). Decide on the 2-hour data.
+- **Trade `side` is the maker side:** 80% of BUY prints are at the bid and 69% of SELL prints at the ask. A "BUY" print means a resting buyer was hit, so it consumes the **bid** queue.
+- **Timestamps:** level2 `event_time` and trade `time` have microsecond precision (trailing zeros trimmed); the envelope has nanoseconds.
+- **Feed latency** (receive − exchange event time): p50 58 ms, p90 110 ms, p99 176 ms. This includes residual clock offset.
+- **Storage:** about 20.5 MB per hour of BTC-USD, compressed with zstd.
+
 ### Fill model (the core claim)
 - Coinbase `level2` is aggregated by price: no order IDs, cancels and fills are indistinguishable.
 - A resting paper order joins at the **back** of the visible size at its price, after the modelled order latency.

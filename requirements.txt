@@ -4,3 +4,5 @@ matplotlib>=3.9
 plotly>=5.20
 streamlit>=1.40
 pytest>=8.0
+websockets>=14
+zstandard>=0.23

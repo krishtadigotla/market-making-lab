@@ -1,0 +1,21 @@
+# Coinbase Advanced spot fee table, copied into each recording's meta.json at record time.
+# Replay always uses the table stored with the session, never this file.
+#
+# retrieved: 2026-12-11
+# verified: false. Coinbase's own fee page could not be reached. The retail figures come from
+#   press coverage of the 2026-09-16 schedule change (PrimeXBT, Securities.io: US entry tier
+#   0.50% maker / 0.90% taker). The top-tier figure is the long-standing top-volume tier.
+#   Confirm both at https://help.coinbase.com/en/coinbase/trading-and-funding/advanced-trade/advanced-trade-fees
+#   before publishing any fee-dependent result.
+
+retrieved = "2026-12-11"
+verified = false
+source = "press coverage of Coinbase 2026-09-16 schedule; top tier historical"
+
+[tiers.retail]
+maker_bps = 50.0
+taker_bps = 90.0
+
+[tiers.top]
+maker_bps = 0.0
+taker_bps = 5.0

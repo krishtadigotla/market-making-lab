@@ -1,0 +1,102 @@
+"""mmlab command line. Exit codes: 0 ok · 1 runtime failure · 2 usage error · 3 interrupted/inconclusive."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import re
+import signal
+import sys
+from pathlib import Path
+
+EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_INTERRUPTED = 0, 1, 2, 3
+
+
+def parse_duration(text: str) -> float:
+    """'90s', '10m', '2h', '1h30m' or a bare number of seconds."""
+    if re.fullmatch(r"\d+(\.\d+)?", text):
+        return float(text)
+    parts = re.findall(r"(\d+(?:\.\d+)?)([hms])", text)
+    if not parts or "".join(n + u for n, u in parts) != text:
+        raise argparse.ArgumentTypeError(f"bad duration {text!r}; use e.g. 90s, 10m, 2h, 1h30m")
+    mult = {"h": 3600, "m": 60, "s": 1}
+    return sum(float(n) * mult[u] for n, u in parts)
+
+
+def _cmd_record(args) -> int:
+    from .feed.recorder import record
+
+    async def run():
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        return await record(args.product, args.out, args.duration, stop=stop, max_retries=args.max_retries)
+
+    try:
+        res = asyncio.run(run())
+    except FileExistsError as e:
+        print(f"MM-REC-002: session directory already exists: {e.filename}\nfix: choose another --out", file=sys.stderr)
+        return EXIT_FAIL
+    m = res.meta
+    summary = {k: m.get(k) for k in ("status", "records", "connections", "gaps", "disconnects", "counts")}
+    summary["path"] = str(res.path)
+    if args.json:
+        print(json.dumps(summary))
+    else:
+        print(f"{res.status}: {m['records']} records, {m['gaps']} gaps, {m['connections']} connection(s) → {res.path}")
+    if res.status == "failed":
+        print("MM-REC-001: feed reconnects exhausted; session finalized with status failed\n"
+              "fix: check network access to advanced-trade-ws.coinbase.com, then record again", file=sys.stderr)
+        return EXIT_FAIL
+    return EXIT_INTERRUPTED if res.status == "interrupted" else EXIT_OK
+
+
+def _cmd_measure(args) -> int:
+    from .feed.measure import measure
+    from .feed.session import SessionFormatError
+
+    try:
+        out = measure(args.session)
+    except SessionFormatError as e:
+        print(f"{e}", file=sys.stderr)
+        return EXIT_FAIL
+    if args.write:
+        (Path(args.session) / "measurements.json").write_text(json.dumps(out, indent=2))
+    print(json.dumps(out, indent=None if args.json else 2))
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="mmlab", description="Market-making lab: record, replay and study real order-book tape (paper only).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("record", help="record the Coinbase public feed (level2, market_trades, heartbeats)")
+    r.add_argument("--product", action="append", default=None, help="product id, repeatable (default BTC-USD)")
+    r.add_argument("--duration", type=parse_duration, default=parse_duration("2h"), help="e.g. 10m, 2h (default 2h)")
+    r.add_argument("--out", default="sessions", help="parent directory for the session (default sessions/)")
+    r.add_argument("--max-retries", type=int, default=8, help="consecutive reconnect failures before giving up")
+    r.add_argument("--json", action="store_true", help="machine-readable summary")
+    r.set_defaults(func=_cmd_record)
+
+    m = sub.add_parser("measure", help="first-recording measurements for one session")
+    m.add_argument("session", help="session directory")
+    m.add_argument("--write", action="store_true", help="also write measurements.json into the session")
+    m.add_argument("--json", action="store_true", help="single-line JSON")
+    m.set_defaults(func=_cmd_measure)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return EXIT_USAGE if e.code else EXIT_OK
+    if getattr(args, "product", "unset") is None:
+        args.product = ["BTC-USD"]
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
