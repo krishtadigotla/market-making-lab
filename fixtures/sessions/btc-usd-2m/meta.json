@@ -1,0 +1,45 @@
+{
+  "backpressure_waits": 0,
+  "channels": [
+    "heartbeats",
+    "level2",
+    "market_trades"
+  ],
+  "clock": "recv_ns = local time.time_ns(); feed latency assumes an NTP-synced clock",
+  "connections": 1,
+  "counts": {
+    "heartbeats": 119,
+    "l2_data": 2279,
+    "market_trades": 510,
+    "subscriptions": 3
+  },
+  "disconnects": 0,
+  "ended_ns": 1797020579841521000,
+  "fee_table": {
+    "retrieved": "2026-12-11",
+    "source": "press coverage of Coinbase 2026-09-16 schedule; top tier historical",
+    "tiers": {
+      "retail": {
+        "maker_bps": 50.0,
+        "taker_bps": 90.0
+      },
+      "top": {
+        "maker_bps": 0.0,
+        "taker_bps": 5.0
+      }
+    },
+    "verified": false
+  },
+  "feed": "wss://advanced-trade-ws.coinbase.com",
+  "gap_log": [],
+  "gaps": 0,
+  "products": [
+    "BTC-USD"
+  ],
+  "records": 2912,
+  "requested_duration_s": 120.0,
+  "schema_version": 1,
+  "started_ns": 1797020459748221000,
+  "status": "complete",
+  "venue": "coinbase"
+}
