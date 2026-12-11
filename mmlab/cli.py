@@ -80,6 +80,23 @@ def _cmd_serve(args) -> int:
     return EXIT_OK
 
 
+def _cmd_spike(args) -> int:
+    from .feed.session import SessionFormatError
+    from .study.spike import run, tape_stats
+
+    try:
+        out = {"session": str(args.session), "tape": tape_stats(args.session), "latency": []}
+        for lat in args.latency_ms:
+            r = run(args.session, lat, max_pos=args.max_pos)
+            out["latency"].append({"latency_ms": lat, "fills": len(r.fills), "fills_per_min": r.fills_per_min,
+                                   "markout_bps": r.markout_bps, "breakeven_maker_fee_bps": r.breakeven_maker_fee_bps})
+    except SessionFormatError as e:
+        print(f"{e}", file=sys.stderr)
+        return EXIT_FAIL
+    print(json.dumps(out, indent=None if args.json else 2))
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mmlab", description="Market-making lab: record, replay and study real order-book tape (paper only).")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -97,6 +114,13 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--write", action="store_true", help="also write measurements.json into the session")
     m.add_argument("--json", action="store_true", help="single-line JSON")
     m.set_defaults(func=_cmd_measure)
+    sp = sub.add_parser("spike", help="feasibility spike: crude pessimistic fill-on-trade-through sim at several latencies")
+    sp.add_argument("session", help="session directory")
+    sp.add_argument("--latency-ms", type=float, action="append", default=None, help="repeatable (default 50 100 250 500 1000)")
+    sp.add_argument("--max-pos", type=int, default=5, help="position cap in lots")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_spike)
+
     sv = sub.add_parser("serve", help="serve the session list and replay stream (stream format v1)")
     sv.add_argument("--sessions", default="sessions", help="directory of recorded sessions")
     sv.add_argument("--host", default="127.0.0.1")
@@ -112,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
+    if getattr(args, "latency_ms", "unset") is None:
+        args.latency_ms = [50, 100, 250, 500, 1000]
     if getattr(args, "product", "unset") is None:
         args.product = ["BTC-USD"]
     return args.func(args)

@@ -121,6 +121,19 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 
 **Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
 
+### Feasibility spike (build step 2): method; results pending the 2-hour recording
+`python3 -m mmlab spike <session>` (`mmlab/study/spike.py`) is a deliberately crude, pessimistic paper market maker on real tape. It is not the execution sim.
+- **Quoting:** one lot at the best bid and the best ask. A replacement goes live at decision time + latency (exchange time); until then the stale quote rests.
+- **Fill rule:** fill only on trade-through (a trade printing strictly beyond our price). This is the pessimistic queue bound.
+- **Inventory:** capped at ±5 lots.
+- **PnL:** markouts at 1 / 5 / 30 s, no fees. The breakeven maker fee is the mean 5 s markout.
+
+2-minute smoke result (too few fills to decide anything):
+- Touch size is about 0.05 BTC per side vs 0.22 BTC traded per second, and 31% of trades print through the touch.
+- 5 s markout is −0.37 bps at 50 ms and −0.68 bps at 1000 ms. That is negative and worsening with latency under the pessimistic rule.
+
+The decision (keep BTC as headline vs. switch the headline to breakeven maker fee vs latency, or move to ETH/SOL) is made on the 2-hour recording with confidence intervals and recorded here.
+
 ### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
 Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.
 - **What it offers:** L2 queue models (Market-By-Price only). `RiskAverseQueueModel` advances queue position only on trades at the price, so cancels come from the tail. The `Prob` family (power / log) advances on size decreases by a probability function with f(0)=0 and f(1)=1. Latency is set per asset, for example as a multiple of feed latency.
