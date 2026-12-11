@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 HORIZONS = (1, 5, 10, 30, 60)
+REQUIRED_COLUMNS = {"step", "side", "price", "qty", "cpty", "mid_at_fill"}
 
 
 @dataclass
@@ -82,6 +83,8 @@ def analyze(
     lots_sent: int | None = None,
     quotes: pd.DataFrame | None = None,
 ) -> Report:
+    if isinstance(L, bool) or not isinstance(L, (int, np.integer)) or L < 1:
+        raise ValueError("L must be an integer >= 1 step")
     mids = mids.sort_values("step")
     if len(mids) < 2 or not np.array_equal(mids["step"].to_numpy(), np.arange(len(mids))):
         raise ValueError("mids must have exactly one row per step 0..T, with T >= 1")
@@ -94,8 +97,12 @@ def analyze(
         raise ValueError("pass both q and cash, or neither")
     if q is None:  # external log: rebuild from fills
         q, cash = rebuild_positions(fills, T)
-    elif len(q) != T + 1 or len(cash) != T + 1:
-        raise ValueError("q and cash need one value per step 0..T")
+    else:
+        q_fills, cash_fills = rebuild_positions(fills, T)
+        if len(q) != T + 1 or len(cash) != T + 1:
+            raise ValueError("q and cash need one value per step 0..T")
+        if not (np.array_equal(q, q_fills) and np.allclose(cash, cash_fills, rtol=0, atol=1e-6)):
+            raise ValueError("q and cash must match the positions implied by the fills")
 
     side = fills["side"].to_numpy(dtype=float)
     qty = fills["qty"].to_numpy(dtype=float)
@@ -132,7 +139,10 @@ def analyze(
 
 
 def _validate_fills(fills: pd.DataFrame, mid: np.ndarray) -> pd.DataFrame:
-    """Check an external fill log against the schema; return it with integer steps."""
+    """Check an external fill log against the schema; return it with numeric columns."""
+    missing = REQUIRED_COLUMNS - set(fills.columns)
+    if missing:
+        raise ValueError(f"fill log is missing columns: {sorted(missing)}")
     if not len(fills):
         return fills
     T = len(mid) - 1
@@ -142,7 +152,7 @@ def _validate_fills(fills: pd.DataFrame, mid: np.ndarray) -> pd.DataFrame:
     if not fills["side"].isin([1, -1]).all():
         raise ValueError("fill side must be +1 (bought) or -1 (sold)")
     qty = fills["qty"].to_numpy(dtype=float)
-    if not ((qty > 0) & (qty == np.round(qty))).all():
+    if not (np.isfinite(qty) & (qty > 0) & (qty == np.round(qty)) & (qty < 2**53)).all():
         raise ValueError("fill qty must be a positive integer")
     price = fills["price"].to_numpy(dtype=float)
     at_fill = fills["mid_at_fill"].to_numpy(dtype=float)
@@ -150,7 +160,8 @@ def _validate_fills(fills: pd.DataFrame, mid: np.ndarray) -> pd.DataFrame:
         raise ValueError("fill price and mid_at_fill must be finite")
     if not np.allclose(at_fill, mid[step.astype(int)], rtol=0, atol=1e-9):
         raise ValueError("mid_at_fill must equal the mid at the fill's step")
-    return fills.assign(step=step.astype(int))
+    return fills.assign(step=step.astype(int), side=fills["side"].astype(int), qty=qty.astype(int),
+                        price=price, mid_at_fill=at_fill)
 
 
 def analyze_sim(result) -> Report:

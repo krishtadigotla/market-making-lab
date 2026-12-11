@@ -262,3 +262,32 @@ def test_fills_with_missing_cpty_get_their_own_markout_row():
 def test_nan_and_bool_params_rejected(bad):
     with pytest.raises(ValueError):
         Params(**bad)
+
+
+@pytest.mark.parametrize("qty", [float("inf"), 1e20])
+def test_infinite_or_huge_qty_rejected(qty):
+    with pytest.raises(ValueError, match="qty"):
+        analyze(_log(qty=qty), MIDS4, 1)
+
+
+@pytest.mark.parametrize("L", [0, -1, True, 1.5])
+def test_invalid_latency_horizon_rejected(L):
+    with pytest.raises(ValueError, match="L must be"):
+        analyze(_log(), MIDS4, L)
+
+
+def test_missing_column_rejected_even_when_empty():
+    with pytest.raises(ValueError, match="missing columns"):
+        analyze(_log().drop(columns="cpty"), MIDS4, 1)
+    with pytest.raises(ValueError, match="missing columns"):
+        analyze(pd.DataFrame(), MIDS4, 1)
+
+
+def test_string_numbers_in_log_are_accepted_as_numbers():
+    rep = analyze(_log(qty="1", price="99"), MIDS4, 1)
+    assert rep.spread_capture == pytest.approx(1.0)
+
+
+def test_q_inconsistent_with_fills_rejected():
+    with pytest.raises(ValueError, match="match the positions"):
+        analyze(_log(), MIDS4, 1, q=np.array([5, 7, 7, 7]), cash=np.zeros(4))
