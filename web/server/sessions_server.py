@@ -85,7 +85,11 @@ class Handler(BaseHTTPRequestHandler):
             f = path / "measurements.json"
             if not f.exists():
                 return self._problem(404, "no measurements", "run `mmlab measure <session> --write`")
-            return self._json(200, json.loads(f.read_text()))
+            try:
+                data = json.loads(f.read_text())
+            except (OSError, json.JSONDecodeError) as e:
+                return self._problem(422, "unreadable measurements", f"{f.name}: {e}; re-run `mmlab measure <session> --write`")
+            return self._json(200, data)
         if parts[3] == "records":
             return self._records(path, parse_qs(url.query))
         return self._problem(404, "not found")
