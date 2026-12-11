@@ -85,6 +85,35 @@ Measured with `mmlab measure` on `sessions/20261211T202059Z-btc-usd` (BTC ≈ 46
 - **Feed latency** (receive − exchange event time): p50 58 ms, p90 110 ms, p99 176 ms. This includes residual clock offset.
 - **Storage:** about 20.5 MB per hour of BTC-USD, compressed with zstd.
 
+### Backend → UI stream format v1 (backend lane, 2026-12-11; the UI builds against this)
+This is a frozen contract. A change bumps `v` and is written here first. Everything streamed comes from a real recording (REPLAY) or the live Coinbase feed (LIVE); the backend never synthesizes market data.
+
+**Transport.** HTTP + one WebSocket, served by `python -m mmlab serve` (default `http://127.0.0.1:8765`):
+- `GET /api/sessions` returns a JSON array, newest first. Each item: `{id, products, status, started_us, ended_us, duration_s, records, gaps}`.
+- `WS /api/stream?session=<id>&speed=<x>` replays that session; `speed` defaults to 1 and is clamped to 0.25–64. `WS /api/stream?mode=live` is reserved for the live source.
+
+**Numbers.**
+- Prices and sizes are **decimal strings** (`"46471.13"`, `"0.00061227"`). They are exact, so the UI must not do float arithmetic on them for display.
+- Times are **integer microseconds since the Unix epoch**, in fields ending `_us`. That matches the exchange's precision and fits safely in a JS number.
+- `ts_exch_us` is exchange time. `release_pos` is the position in the session's release order (= the record `pos`): it is strictly increasing within a stream and is the replay/scrub key.
+
+**Server → client frames.** Every frame is a JSON object with `v` (= 1) and `type`.
+
+| type | When | Fields |
+|---|---|---|
+| `hello` | first frame | `mode` (`"replay"`/`"live"`), `session` (same object as `/api/sessions`), `products`, `speed`, `book_depth` (levels per side in `book` frames, 25), `conflation_ms` (50) |
+| `book` | conflated: at most one per product per 50 ms of exchange time, sent only if the book changed | `product`, `release_pos`, `ts_exch_us`, `bids` `[[price, size], …]` best first, `asks` same, `best_bid`, `best_ask`, `mid` (decimal string or null), `spread` (string or null), `valid` (false between a gap and the next snapshot) |
+| `trades` | every market trade, never conflated (time & sales) | `product`, `release_pos`, `ts_exch_us`, `trades: [{id, ts_exch_us, price, size, aggressor}]`, where `aggressor` is `"buy"` or `"sell"` (**already converted** from Coinbase's maker-side `side`: a Coinbase `BUY` print → `aggressor: "sell"`) |
+| `status` | on every change, plus at least once per second | `feed` (`"replay"` / `"live"` / `"connecting"` / `"gap"` / `"stale"` / `"ended"`), `ts_exch_us`, `release_pos`, `latency_ms` (live only, otherwise null), `playing` (bool, replay), `speed`, `progress` (0–1, replay) |
+| `gap` | sequence gap or disconnect in the recording | `release_pos`, `ts_exch_us` (null if unknown), `reason`. The book is `valid: false` until the next snapshot |
+| `error` | any failure | `code` (`MM-…`, see `docs/errors.md`), `message`, `fix` |
+
+Reserved for the bot (shape decided when the execution sim lands; not emitted yet): `quotes`, `fill`, `pnl`, `risk`, `alert`.
+
+**Client → server frames (replay only).** `{"type":"control","action":"play"}` · `"pause"` · `{"action":"speed","value":4}` · `{"action":"seek","release_pos":N}`. A seek rebuilds the book from the last snapshot at or before `N` and then sends a fresh `book`.
+
+**Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
+
 ### Fill model (the core claim)
 - Coinbase `level2` is aggregated by price: no order IDs, cancels and fills are indistinguishable.
 - A resting paper order joins at the **back** of the visible size at its price, after the modelled order latency.
