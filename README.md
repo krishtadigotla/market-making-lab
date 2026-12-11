@@ -4,7 +4,7 @@ A market-making simulator with a price-time-priority order book, plus a fill-ana
 
 ```
 pip install -r requirements.txt
-pytest                      # 74 tests
+pytest
 streamlit run app.py        # interactive dashboard
 python experiments.py       # E1–E3 → results/
 python experiments.py --calibrate
@@ -18,7 +18,7 @@ python experiments.py --calibrate
 - **Informed traders** see `V_t` now and hit a quote only when it is stale enough to be profitable. Adverse selection here is latency arbitrage against stale quotes.
 - **Market maker:** quotes `r_t ± half_spread`, with reservation price `r_t = P_t − γ·q·σ²`. Long inventory lowers both quotes. The naive market maker is just γ = 0. Both obey a hard inventory limit of ±10.
 
-**PnL attribution (exact):** `total = spread capture + inventory PnL`, where spread capture = Σ side·(mid − price)·qty over fills and inventory PnL = Σ q_t·(mid_{t+1} − mid_t). A test checks the identity to 1e−9 across seeds and strategies. Adverse selection is reported as the part of inventory PnL earned in the 15 steps after each fill.
+**PnL attribution (exact):** `total = spread capture + inventory PnL`, where spread capture = Σ side·(mid − price)·qty over fills and inventory PnL = Σ q_t·(mid_{t+1} − mid_t). A test checks the identity to 1e−9 across seeds and strategies. Inventory PnL splits exactly into **adverse selection**, the mid's move against each fill in the 15 steps after it, and **later drift**, everything after that. The two can have opposite signs, so adverse selection can be larger than inventory PnL itself.
 
 ```
 mmlab/lob.py        order book: price-time priority, partial fills, cancels
@@ -72,7 +72,7 @@ Markouts are measured from the fill price, so every fill starts near +half-sprea
 
 ## What I'd do next
 
-See [TODOS.md](TODOS.md): a C++/Rust matching engine with latency benchmarks replaying real order-book data, and a playable "make a market against my bot" game.
+See [TODOS.md](TODOS.md): a C++/Rust matching engine with latency benchmarks replaying real order-book data, and a playable "make a market against my bot" game. Beyond that: quoting several correlated assets and hedging inventory in one with another, instead of only skewing quotes.
 
 Design and review history: [docs/designs/market-making-lab.md](docs/designs/market-making-lab.md).
 

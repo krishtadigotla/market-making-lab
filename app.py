@@ -43,7 +43,7 @@ c = st.columns(5)
 c[0].metric("Total PnL (ticks)", f"{rep.total_pnl:,.0f}")
 c[1].metric("Spread captured", f"{rep.spread_capture:,.0f}")
 c[2].metric("Inventory PnL", f"{rep.inventory_pnl:,.0f}",
-            help=f"of which adverse selection: {rep.adverse_selection:,.0f}")
+            help=f"= adverse selection {rep.adverse_selection:,.0f} (drift in the {DEFAULTS.latency} steps after each fill) + later drift {rep.later_drift:,.0f}")
 c[3].metric("Sharpe (per step)", f"{rep.sharpe:.3f}" if rep.sharpe is not None else "—")
 c[4].metric("Fill rate", f"{rep.fill_rate:.0%}" if rep.fill_rate is not None else "—")
 

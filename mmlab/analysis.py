@@ -9,8 +9,13 @@ PnL identity (exact up to float rounding):
   cash_T + q_T * mid_T  =  spread capture  +  inventory PnL
   spread capture = sum over fills of side * (mid_at_fill - price) * qty
   inventory PnL  = sum over t = 0..T-1 of q_t * (mid_{t+1} - mid_t)
-where q_t is inventory after step t's fills. Adverse selection is reported
-as the part of inventory PnL earned in the L steps right after each fill.
+where q_t is inventory after step t's fills. Because q starts at 0,
+inventory PnL also equals sum over fills of side * qty * (mid_T - mid_t), which
+splits exactly into two parts:
+  adverse selection = sum side * qty * (mid_{min(t+L,T)} - mid_t)  (first L steps)
+  later drift       = sum side * qty * (mid_T - mid_{min(t+L,T)})  (the rest)
+The two can have opposite signs, so adverse selection is not bounded by
+inventory PnL.
 """
 
 from __future__ import annotations
@@ -29,7 +34,8 @@ class Report:
     total_pnl: float
     spread_capture: float
     inventory_pnl: float
-    adverse_selection: float  # part of inventory_pnl, not an extra term
+    adverse_selection: float  # inventory_pnl = adverse_selection + later_drift
+    later_drift: float
     markouts: pd.DataFrame  # horizon, cpty, markout (mean per lot)
     fill_rate: float | None
     avg_spread: float | None
@@ -56,7 +62,7 @@ def markouts(fills: pd.DataFrame, mid: np.ndarray, horizons=HORIZONS) -> pd.Data
     toxic flow drifts below zero. Horizons past the end use mid_T."""
     T = len(mid) - 1
     rows = []
-    groups = [("all", fills)] + [(c, g) for c, g in fills.groupby("cpty")] if len(fills) else []
+    groups = [("all", fills)] + [(c, g) for c, g in fills.groupby("cpty", dropna=False)] if len(fills) else []
     for cpty, g in groups:
         steps = g["step"].to_numpy()
         side, price, qty = g["side"].to_numpy(), g["price"].to_numpy(), g["qty"].to_numpy()
@@ -77,21 +83,28 @@ def analyze(
     quotes: pd.DataFrame | None = None,
 ) -> Report:
     mids = mids.sort_values("step")
-    if not np.array_equal(mids["step"].to_numpy(), np.arange(len(mids))):
-        raise ValueError("mids must have exactly one row per step 0..T")
+    if len(mids) < 2 or not np.array_equal(mids["step"].to_numpy(), np.arange(len(mids))):
+        raise ValueError("mids must have exactly one row per step 0..T, with T >= 1")
     mid = mids["mid"].to_numpy(dtype=float)
+    if not np.isfinite(mid).all():
+        raise ValueError("mids must all be finite")
     T = len(mid) - 1
-    if len(fills) and not fills["step"].between(0, T).all():
-        raise ValueError("every fill step must lie within the mids' 0..T range")
-    if q is None or cash is None:  # external log: rebuild from fills
+    fills = _validate_fills(fills, mid)
+    if (q is None) != (cash is None):
+        raise ValueError("pass both q and cash, or neither")
+    if q is None:  # external log: rebuild from fills
         q, cash = rebuild_positions(fills, T)
+    elif len(q) != T + 1 or len(cash) != T + 1:
+        raise ValueError("q and cash need one value per step 0..T")
 
-    side = fills["side"].to_numpy()
-    qty = fills["qty"].to_numpy()
-    steps = fills["step"].to_numpy()
-    spread = math.fsum(side * (fills["mid_at_fill"].to_numpy() - fills["price"].to_numpy()) * qty)
+    side = fills["side"].to_numpy(dtype=float)
+    qty = fills["qty"].to_numpy(dtype=float)
+    steps = fills["step"].to_numpy(dtype=int)  # empty logs arrive as object dtype
+    spread = math.fsum(side * (fills["mid_at_fill"].to_numpy(dtype=float) - fills["price"].to_numpy(dtype=float)) * qty)
     inventory = math.fsum(q[:-1] * np.diff(mid))
-    adverse = math.fsum(side * qty * (mid[np.minimum(steps + L, T)] - mid[steps]))
+    after_L = mid[np.minimum(steps + L, T)]
+    adverse = math.fsum(side * qty * (after_L - mid[steps]))
+    later = math.fsum(side * qty * (mid[-1] - after_L))
     total = float(cash[-1] + q[-1] * mid[-1])
 
     mtm = cash + q * mid
@@ -108,6 +121,7 @@ def analyze(
         spread_capture=spread,
         inventory_pnl=inventory,
         adverse_selection=adverse,
+        later_drift=later,
         markouts=markouts(fills, mid),
         fill_rate=fill_rate,
         avg_spread=avg_spread,
@@ -115,6 +129,28 @@ def analyze(
         sharpe=sharpe,
         mtm=mtm,
     )
+
+
+def _validate_fills(fills: pd.DataFrame, mid: np.ndarray) -> pd.DataFrame:
+    """Check an external fill log against the schema; return it with integer steps."""
+    if not len(fills):
+        return fills
+    T = len(mid) - 1
+    step = fills["step"].to_numpy(dtype=float)
+    if not (np.isfinite(step).all() and (step == np.round(step)).all() and ((0 <= step) & (step <= T)).all()):
+        raise ValueError("every fill step must be an integer within the mids' 0..T range")
+    if not fills["side"].isin([1, -1]).all():
+        raise ValueError("fill side must be +1 (bought) or -1 (sold)")
+    qty = fills["qty"].to_numpy(dtype=float)
+    if not ((qty > 0) & (qty == np.round(qty))).all():
+        raise ValueError("fill qty must be a positive integer")
+    price = fills["price"].to_numpy(dtype=float)
+    at_fill = fills["mid_at_fill"].to_numpy(dtype=float)
+    if not (np.isfinite(price).all() and np.isfinite(at_fill).all()):
+        raise ValueError("fill price and mid_at_fill must be finite")
+    if not np.allclose(at_fill, mid[step.astype(int)], rtol=0, atol=1e-9):
+        raise ValueError("mid_at_fill must equal the mid at the fill's step")
+    return fills.assign(step=step.astype(int))
 
 
 def analyze_sim(result) -> Report:

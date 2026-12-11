@@ -42,6 +42,13 @@ class Params:
     v0: float = 100.0  # starting true value, in ticks
 
     def __post_init__(self) -> None:
+        for name in ("half_spread", "latency", "T", "q_max", "informed_size"):
+            if isinstance(getattr(self, name), bool):
+                raise ValueError(f"{name} must be an integer, not a bool")
+        floats = (self.sigma, self.jump_size, self.p_jump, self.lam_noise, self.k,
+                  self.p_informed, self.gamma, self.v0)
+        if not all(math.isfinite(x) for x in floats):
+            raise ValueError("float parameters must be finite")
         if not isinstance(self.half_spread, int) or self.half_spread < 1:
             raise ValueError("half_spread must be an integer >= 1 tick")
         if not isinstance(self.latency, int) or self.latency < 1:
