@@ -6,7 +6,7 @@ const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduce
 const OUT = 'Past the deepest level the stream sends (top levels per side only): unknown, not empty';
 const EDGE = 'Deepest bucket the stream reaches: it may hold more size past the streamed levels';
 
-const LABEL = {
+export const LADDER_LABEL = {
   none: 'No book yet', seeking: 'Seeking…', invalid: 'Book invalid — waiting for the next snapshot',
   empty: 'Book is empty: no bids or asks', 'no-asks': 'One-sided book: no asks', 'no-bids': 'One-sided book: no bids', 'two-sided': '',
 } as const;
@@ -29,7 +29,8 @@ export function Ladder({ book, agg, seeking }: { book: BookFrame | null; agg: st
   const show = book && book.valid && (book.bids.length || book.asks.length);
   const lr = show ? ladderRows(book, agg, n, center.current) : { rows: [], center: null, aggOk: true };
   center.current = lr.center;
-  const label = !lr.aggOk ? `$${agg} is finer than this product's price tick` : LABEL[state];
+  // With rows on screen the state shows in the pane header, so the rows never shift; with none, here.
+  const label = !lr.aggOk ? `$${agg} is finer than this product's price tick` : lr.rows.length ? '' : LADDER_LABEL[state];
 
   // 150 ms tint on size change, in the side colour (design review 7A)
   useLayoutEffect(() => {

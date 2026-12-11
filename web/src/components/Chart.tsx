@@ -104,7 +104,7 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
       <canvas ref={cv} role="img" aria-label={lastPt ? `Mid ${group(lastPt.midS)} at ${utc(lastPt.t)} UTC` : 'Chart: no valid book yet'} onMouseMove={onMove} onMouseLeave={() => setHover(null)} />
       {hover && (
         <div className="tip" style={{ left: Math.min(hover.x + 12, size.w - 190), top: hover.y + 12 }}>
-          {utc(hover.p.t)} · mid {group(hover.p.midS)}<br />microprice {group(hover.p.microS)}
+          {utc(hover.p.t)} UTC exch<br />mid {group(hover.p.midS)} (book)<br />microprice {group(hover.p.microS)} (top level)
         </div>
       )}
     </div>

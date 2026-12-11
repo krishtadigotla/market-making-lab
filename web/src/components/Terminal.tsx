@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { group } from '../lib/decimal';
 import { AGGS } from '../lib/ladder';
+import { bookState } from '../lib/stream';
 import { useSessionList, useStream } from '../lib/useStream';
-import { dur, int, utc, utcDate } from '../lib/format';
+import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
-import { Ladder } from './Ladder';
+import { Ladder, LADDER_LABEL } from './Ladder';
 import { PlayButton, Readout, Scrubber, SpeedSelect, Timeline } from './Transport';
 
 export type TransportMode = 'top' | 'chart' | 'timeline';
@@ -64,11 +65,9 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
   const book = m?.book ?? null;
   const warnCount = m ? m.log.filter((l) => l.level !== 'INFO').length : 0;
   const tUs = m?.tUs ?? null;
-  const elapsedMs = tUs != null && ses?.started_us != null ? Math.max(0, (tUs - ses.started_us) / 1000) : null;
-  const durationMs = ses?.duration_s != null ? ses.duration_s * 1000 : null;
   const total = ses?.records ?? 1;
   const tp = client && m ? {
-    playing, speed: st?.speed ?? hello?.speed ?? 1, pos: m.seekingTo ?? m.pos, total, elapsedMs, durationMs,
+    playing, speed: st?.speed ?? hello?.speed ?? 1, pos: m.seekingTo ?? m.pos, total,
     onPlay: togglePlay, onSpeed: (x: number) => client.speed(x), onSeek: (p: number) => client.seek(p),
   } : null;
   const products = hello?.products ?? [];
@@ -106,17 +105,18 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
             <span className="dot" /><span className="t">Coinbase · {feed === 'gap' ? 'gap · book invalid' : feed}{st?.latency_ms != null ? ` · ${Math.round(st.latency_ms)} ms` : ''}</span>
           </span>
         )}
-        <span className="num clock" aria-label="Exchange time UTC">{tUs != null ? `${utc(tUs / 1000)} UTC` : '--:--:--.--- UTC'}</span>
+        <span className="num clock" title="Latest Coinbase exchange timestamp in the stream"><span className="k">Exch</span> {tUs != null ? `${utc(tUs / 1000)} UTC` : '--:--:--.--- UTC'}</span>
         <button onClick={() => setOverlay('palette')} title="Command palette (⌘K / Ctrl+K)">⌘K</button>
         <button onClick={() => setOverlay('keys')} aria-label="Hotkeys">?</button>
       </header>
 
       <section className="strip" role="region" aria-label="Status strip">
-        <span><span className="k">Replay</span><span className="num">{elapsedMs != null && durationMs != null ? `${dur(elapsedMs)} / ${dur(durationMs)}` : '—'}</span></span>
+        <span title="Release position from the stream / records in the session (mmlab serve)"><span className="k">Msg</span><span className="num">{tp ? `${int(Math.max(0, tp.pos) + 1)} / ${int(total)}` : '—'}</span></span>
+        <span title="duration_s from /api/sessions: recorder start to end, local clock"><span className="k">Rec</span><span className="num">{ses?.duration_s != null ? `${ses.duration_s} s` : '—'}</span></span>
         <span title={NEEDS_ENGINE}><span className="k">PnL</span><span className="muted">— no engine</span></span>
         <span title={NEEDS_ENGINE}><span className="k">Inv</span><span className="muted">—</span></span>
         <span title={NEEDS_ENGINE}><span className="k">Fills</span><span className="muted">—</span></span>
-        <span><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
+        <span title="WARN and ERROR entries in the event log"><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
         <span className="spacer" />
         <span className="muted mini">Recorded market only · no bot in this build</span>
         <button className="kill" disabled title="No bot is running in Replay yet; KILL arrives with the execution engine (Shift+Esc)">KILL <kbd>⇧Esc</kbd></button>
@@ -136,11 +136,14 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
                 <span className="lbl">Ladder</span>
                 <label className="mini">agg <select value={agg} onChange={(e) => setAgg(e.target.value)} aria-label="Price grouping">{AGGS.map((a) => <option key={a} value={a}>${a}</option>)}</select></label>
                 <span className="spacer" />
-                {book?.valid && book.spread != null && <span className="mini num">spread {book.spread}</span>}
+                {(() => { const s = bookState(book, m!.seekingTo != null); return s === 'two-sided' ? book!.spread != null && <span className="mini num" title="spread from the book frame">spread {book!.spread}</span> : <span className={'mini ' + (s === 'invalid' ? 'alertc' : 'muted')} role="status">{LADDER_LABEL[s]}</span>; })()}
               </div>
               <div className="lrow lhead"><div>Bid</div><div style={{ justifyContent: 'center' }}>Price</div><div style={{ justifyContent: 'flex-start' }}>Ask</div></div>
               <Ladder book={book} agg={agg} seeking={m!.seekingTo != null} />
-              {book?.valid && book.mid != null && <div className="ladfoot num" title={`Top ${hello!.book_depth} levels per side, books conflated to ${hello!.conflation_ms} ms`}>bid {group(book.best_bid!)} · ask {group(book.best_ask!)} · mid {group(book.mid)}</div>}
+              <div className="ladfoot num" title="best_bid, best_ask and mid fields of the latest book frame from mmlab serve">
+                <div>{book?.valid && book.mid != null ? <>bid {group(book.best_bid!)} · ask {group(book.best_ask!)}</> : '—'}</div>
+                <div>{book?.valid && book.mid != null ? <>mid {group(book.mid)}</> : ''} <span className="muted">· book top {hello!.book_depth} · {hello!.conflation_ms} ms</span></div>
+              </div>
               {bot === 'inplace' && (
                 <div className="ticket" aria-label="Paper order ticket">
                   <div className="lbl">Paper order</div>
@@ -155,7 +158,7 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
                 <div className="seg" aria-label="Window">
                   {([[30000, '30s'], [60000, '1m'], [null, 'all']] as const).map(([w, l]) => <button key={l} aria-pressed={chartWin === w} onClick={() => setChartWin(w)}>{l}</button>)}
                 </div>
-                <div className="legend"><span><i>—</i> mid</span><span><i>┄</i> microprice</span><span><i className="alertc">▒</i> feed gap</span><span className="muted">quotes &amp; fills: no engine yet</span></div>
+                <div className="legend"><span title="mid field of each book frame"><i>—</i> mid (book)</span><span title="computed exactly in the UI from the top bid and ask level of each book frame"><i>┄</i> microprice (top level)</span><span><i className="alertc">▒</i> feed gap</span><span className="muted">quotes &amp; fills: no engine yet</span></div>
               </div>
               <Chart series={m!.series} gaps={m!.gaps} time={tUs != null ? tUs / 1000 : 0} start={ses?.started_us != null ? ses.started_us / 1000 : 0} windowMs={chartWin} />
               {transport === 'chart' && tp && (
@@ -193,7 +196,7 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
               </section>
             )}
             <section aria-label="Time and sales">
-              <div className="pane-h"><span className="lbl">Time &amp; sales</span><span className="mini">{products[0]} · recorded prints</span></div>
+              <div className="pane-h"><span className="lbl">Time &amp; sales</span><span className="mini">{products[0]} · trades frames · exch time</span></div>
               <div className="tbody">
                 <table className="t">
                   <thead><tr><th>Time</th><th className="l" title="Aggressor (taker) side, converted by mmlab from Coinbase's maker-side field. Colour = the book side it traded against: a buy lifts the ask, a sell hits the bid.">Aggressor</th><th>Price</th><th>Size</th></tr></thead>
@@ -209,7 +212,7 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
               </div>
             </section>
             <section aria-label="Event log">
-              <div className="pane-h"><span className="lbl">Event log</span><span className="mini">{ses?.gaps ?? 0} recorder gaps</span></div>
+              <div className="pane-h"><span className="lbl">Event log</span><span className="mini"><span title="gaps field from /api/sessions">{ses?.gaps ?? 0} recorder gaps</span> · stream + UI</span></div>
               <div className="tbody">
                 <table className="t">
                   <thead><tr><th>Time</th><th className="l">Level</th><th className="l">Event</th></tr></thead>
@@ -219,7 +222,7 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
                     ))}
                   </tbody>
                 </table>
-                <div className="mini foot">Session {ses?.id} · {int(ses?.records ?? 0)} records · started {ses?.started_us != null ? `${utcDate(ses.started_us / 1000)} ${utc(ses.started_us / 1000)} UTC` : '—'} · via mmlab serve, stream v1</div>
+                <div className="mini foot">Session {ses?.id} · {int(ses?.records ?? 0)} records · recorder start (local clock) {ses?.started_us != null ? `${utcDate(ses.started_us / 1000)} ${utc(ses.started_us / 1000)} UTC` : '—'} · via mmlab serve, stream v1</div>
               </div>
             </section>
           </div>

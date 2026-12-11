@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { dur } from '../lib/format';
+import { int } from '../lib/format';
 import type { GapWindow, SeriesPoint, Trade } from '../lib/stream';
 
 /** The server clamps speed to 0.25–64× (stream format v1). */
@@ -8,7 +8,6 @@ export const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
 export type TransportProps = {
   playing: boolean; speed: number;
   pos: number; total: number;                       // release positions: what the server seeks by
-  elapsedMs: number | null; durationMs: number | null;
   onPlay: () => void; onSpeed: (s: number) => void; onSeek: (pos: number) => void;
 };
 
@@ -22,8 +21,8 @@ export function SpeedSelect({ speed, onSpeed }: Pick<TransportProps, 'speed' | '
     </select>
   );
 }
-export const Readout = ({ elapsedMs, durationMs }: Pick<TransportProps, 'elapsedMs' | 'durationMs'>) => (
-  <span className="num readout" title="Exchange time since the recording started">{elapsedMs == null ? '--:--:--' : dur(elapsedMs)} <span className="muted">/ {durationMs == null ? '--:--:--' : dur(durationMs)}</span></span>
+export const Readout = ({ pos, total }: Pick<TransportProps, 'pos' | 'total'>) => (
+  <span className="num readout" title="Recorded message: stream release position / records in the session">msg {int(Math.max(0, pos) + 1)} <span className="muted">/ {int(total)}</span></span>
 );
 
 /** Range over release positions. While dragging it shows the drag target; the client coalesces the seeks. */
