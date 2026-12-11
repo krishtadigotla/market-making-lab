@@ -65,6 +65,15 @@ export class DisplayBook {
   }
 }
 
+export type BookState = 'none' | 'invalid' | 'empty' | 'no-bids' | 'no-asks' | 'two-sided';
+
+/** What the ladder can honestly show: a valid book may have only one side, or none. */
+export function bookState(b: DisplayBook): BookState {
+  if (!b.valid) return b.bids.size + b.asks.size ? 'invalid' : 'none';
+  const hasB = Number.isFinite(b.bestBid), hasA = Number.isFinite(b.bestAsk);
+  return hasB && hasA ? 'two-sided' : hasB ? 'no-asks' : hasA ? 'no-bids' : 'empty';
+}
+
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR';
 export type LogEntry = { pos: number; level: LogLevel; msg: string; tMs: number; clock: 'exchange' | 'recv' };
 export type GapWindow = { t0: number; t1: number | null; reason: string };

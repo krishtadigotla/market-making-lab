@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseRecord, parseTs, type RawRecord } from './coinbase';
-import { Replay, overview } from './replay';
+import { DisplayBook, Replay, bookState, overview } from './replay';
 
 const T0 = '2026-12-11T20:21:00';
 let pos = 0;
@@ -59,8 +59,16 @@ describe('Replay display book', () => {
 
   it('the playhead advances between messages, so small forward steps eventually reach the next message', () => {
     // Regression: the clock used to be the last message time, so playback stalled before the snapshot.
-    const r = new Replay(evs(fixture()), 'BTC-USD');
+    // As in the real recording, a subscriptions message comes ~50 ms before the book snapshot.
+    pos = 0;
+    const recs = [
+      { pos: pos++, conn: 0, recv_ns: 0, marker: 'connect' } as RawRecord,
+      msg('subscriptions', 0, '050', [{ subscriptions: { level2: ['BTC-USD'] } }]),
+      l2(1, '100', 'snapshot', [lvl('bid', '100.00', '1'), lvl('offer', '100.10', '3')]),
+    ];
+    const r = new Replay(evs(recs), 'BTC-USD');
     r.seek(r.start);
+    expect(r.book.valid).toBe(false); // only the subscriptions message is due at the start
     for (let i = 0; i < 100 && !r.book.valid; i++) r.seek(r.clock + 5);
     expect(r.book.valid).toBe(true);
     expect(r.clock).toBeGreaterThanOrEqual(r.time);
@@ -94,5 +102,26 @@ describe('overview', () => {
     const o = overview(evs(fixture()), 'BTC-USD');
     expect(o.series.map((p) => p.mid)).toEqual([100.05, 99.775]);
     expect(o.tradeTimes).toHaveLength(1);
+  });
+});
+
+describe('bookState (what the ladder shows)', () => {
+  const up = (side: 'bid' | 'offer', px: number, qty: number) => ({ side, px, qty, tMs: 0 });
+  it('distinguishes no book, two-sided, one-sided and empty books', () => {
+    const b = new DisplayBook();
+    expect(bookState(b)).toBe('none');
+    b.snapshot([up('bid', 100, 1), up('offer', 101, 1)]);
+    expect(bookState(b)).toBe('two-sided');
+    b.update(up('offer', 101, 0));
+    expect(bookState(b)).toBe('no-asks');
+    expect(b.buckets('bid', 1, 5)).toEqual([{ px: 100, qty: 1 }]); // the real side still buckets
+    expect(b.buckets('offer', 1, 5)).toEqual([]);
+    b.snapshot([up('offer', 101, 2)]);
+    expect(bookState(b)).toBe('no-bids');
+    b.snapshot([]);
+    expect(bookState(b)).toBe('empty');
+    b.snapshot([up('bid', 100, 1)]);
+    b.valid = false; // e.g. after a sequence gap
+    expect(bookState(b)).toBe('invalid');
   });
 });

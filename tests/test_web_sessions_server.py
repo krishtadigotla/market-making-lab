@@ -107,3 +107,11 @@ def test_measurements_served_when_present(api):
     assert _err(f"{base}/api/sessions/a/measurements")[0] == 404
     (p / "measurements.json").write_text(json.dumps({"gap_markers": 0}))
     assert json.loads(_get(f"{base}/api/sessions/a/measurements")[2]) == {"gap_markers": 0}
+
+
+def test_corrupt_measurements_is_a_422_not_a_dropped_connection(api):
+    root, base = api
+    p = _session(root, "a", 2)
+    (p / "measurements.json").write_text("{not json")
+    code, body = _err(f"{base}/api/sessions/a/measurements")
+    assert code == 422 and json.loads(body)["title"] == "unreadable measurements"

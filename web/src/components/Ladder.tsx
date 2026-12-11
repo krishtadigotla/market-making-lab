@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { DisplayBook } from '../lib/replay';
+import { bookState, type DisplayBook } from '../lib/replay';
 import { px } from '../lib/format';
 
 export const AGGS = [0.01, 0.1, 1, 10];
@@ -21,11 +21,13 @@ export function Ladder({ book, agg, version }: { book: DisplayBook; agg: number;
   }, []);
   useEffect(() => { center.current = null; prev.current.clear(); }, [agg]);
 
-  const valid = book.valid && book.twoSided;
+  const state = bookState(book);
+  const valid = state === 'two-sided' || state === 'no-asks' || state === 'no-bids';
   const rows: Row[] = [];
   if (valid) {
     const bids = book.buckets('bid', agg, n), asks = book.buckets('offer', agg, n);
-    const topA = asks[0]?.px ?? book.bestAsk;
+    // Centre on the top ask; on a book with no asks, on the top bid.
+    const topA = asks[0]?.px ?? bids[0].px;
     const third = Math.floor(n / 3);
     if (center.current == null) center.current = topA;
     const idx = Math.round((center.current - topA) / agg) + Math.floor(n / 2);
@@ -41,8 +43,9 @@ export function Ladder({ book, agg, version }: { book: DisplayBook; agg: number;
   }
   const maxCum = Math.max(1e-12, ...rows.map((r) => Math.max(r.cumB, r.cumA)));
   const dp = agg >= 1 ? 0 : agg >= 0.1 ? 1 : 2;
-  const topBidKey = valid ? (Math.floor(book.bestBid / agg + 1e-9) * agg).toFixed(8) : '';
-  const topAskKey = valid ? (Math.ceil(book.bestAsk / agg - 1e-9) * agg).toFixed(8) : '';
+  const topBidKey = valid && state !== 'no-bids' ? (Math.floor(book.bestBid / agg + 1e-9) * agg).toFixed(8) : '';
+  const topAskKey = valid && state !== 'no-asks' ? (Math.ceil(book.bestAsk / agg - 1e-9) * agg).toFixed(8) : '';
+  const label = { none: 'No book yet', invalid: 'Book invalid — waiting for the next snapshot', empty: 'Book is empty: no bids or asks', 'no-asks': 'One-sided book: no asks', 'no-bids': 'One-sided book: no bids', 'two-sided': '' }[state];
 
   // 150 ms tint on size change, in the side colour (design review 7A)
   useLayoutEffect(() => {
@@ -60,7 +63,7 @@ export function Ladder({ book, agg, version }: { book: DisplayBook; agg: number;
 
   return (
     <div className="ladder" ref={el} role="grid" aria-label="Price ladder from the recorded book: bid size, price, ask size" aria-rowcount={rows.length}>
-      {!valid && <div className="empty">{book.twoSided ? 'Book invalid — waiting for the next snapshot' : 'No book yet'}</div>}
+      {label && <div className="empty" role="status">{label}</div>}
       {rows.map((r) => {
         const k = r.p.toFixed(8);
         return (
