@@ -4,7 +4,7 @@ A market-making simulator with a price-time-priority order book, plus a fill-ana
 
 ```
 pip install -r requirements.txt
-pytest
+python -m pytest
 streamlit run app.py        # interactive dashboard
 python experiments.py       # E1–E3 → results/
 python experiments.py --calibrate
