@@ -138,11 +138,23 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 - **Inventory:** capped at ±5 lots.
 - **PnL:** markouts at 1 / 5 / 30 s, no fees. The breakeven maker fee is the mean 5 s markout.
 
-2-minute smoke result (too few fills to decide anything):
-- Touch size is about 0.05 BTC per side vs 0.22 BTC traded per second, and 31% of trades print through the touch.
-- 5 s markout is −0.37 bps at 50 ms and −0.68 bps at 1000 ms. That is negative and worsening with latency under the pessimistic rule.
+**2-hour result** (session `20261211T202401Z-btc-usd`, exchange time, 9,388 s of valid book):
+- **Tape:** the touch holds ≈ 0.06–0.07 BTC per side vs 0.094 BTC traded per second; 26% of trades print through the touch.
 
-The decision (keep BTC as headline vs. switch the headline to breakeven maker fee vs latency, or move to ETH/SOL) is made on the 2-hour recording with confidence intervals and recorded here.
+| Latency | Fills | Fills/min | 5 s markout, bps [95% CI, 1-min block bootstrap] |
+|---|---|---|---|
+| 50 ms | 3,165 | 20.2 | −0.92 [−1.02, −0.83] |
+| 100 ms | 3,101 | 19.8 | −0.91 [−1.01, −0.81] |
+| 250 ms | 2,722 | 17.4 | −0.89 [−1.00, −0.79] |
+| 500 ms | 2,315 | 14.8 | −0.88 [−0.97, −0.79] |
+| 1000 ms | 1,776 | 11.4 | −0.91 [−1.00, −0.83] |
+
+- **Reading:** under the pessimistic fill-on-trade-through bound, **edge per fill is flat in latency and uniformly negative** (≈ −0.9 bps; the CIs overlap at every point). What latency changes is **fill count**: it falls by 44% from 50 ms to 1 s. The 2-minute smoke trend ("worse with latency") did not hold up.
+- **Caveat:** fill-on-trade-through is adversely selected by construction, since we fill only when the price runs through us. The probabilistic queue model will fill at-price trades too, so its edge can differ. This bounds the pessimistic end only.
+- **Plan rule triggered** ("flat or uniformly negative"). **Proposed decision, pending the owner:**
+  - Make the headline **breakeven maker fee vs latency**: BTC needs a ≈ 0.9 bps maker *rebate* even at 50 ms, so no retail tier (0.50% maker, unverified) can make it pay.
+  - Run the PnL study on ETH-USD or SOL-USD (wider spread relative to tick), with BTC kept as the contrast.
+  - Re-run the spike once the three queue models exist.
 
 ### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
 Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.
