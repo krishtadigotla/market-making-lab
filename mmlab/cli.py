@@ -97,6 +97,19 @@ def _cmd_spike(args) -> int:
     return EXIT_OK
 
 
+def _cmd_index(args) -> int:
+    from .api.checkpoints import build
+    from .feed.session import SessionFormatError
+
+    try:
+        idx = build(args.session)
+    except (SessionFormatError, ValueError) as e:
+        print(f"{e}", file=sys.stderr)
+        return EXIT_FAIL
+    print(json.dumps({"session": str(args.session), "checkpoints": len(idx["positions"]), "every_s": idx["every_s"]}))
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mmlab", description="Market-making lab: record, replay and study real order-book tape (paper only).")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -120,6 +133,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--max-pos", type=int, default=5, help="position cap in lots")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=_cmd_spike)
+
+    ix = sub.add_parser("index", help="build seek checkpoints for a finished session (serve also does this on first open)")
+    ix.add_argument("session", help="session directory")
+    ix.set_defaults(func=_cmd_index)
 
     sv = sub.add_parser("serve", help="serve the session list and replay stream (stream format v1)")
     sv.add_argument("--sessions", default="sessions", help="directory of recorded sessions")

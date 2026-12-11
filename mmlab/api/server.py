@@ -1,9 +1,9 @@
 """FastAPI app: session list + replay WebSocket speaking stream format v1.
 
 Replay pacing follows recorded local receive time (``recv_ns``), so a 1x replay feels like
-the live feed did, gaps included. Seeking rebuilds state by fast-forwarding from the session
-start without sending frames (about 0.33 s per recorded minute; a checkpoint index can make
-this faster later).
+the live feed did, gaps included. Seeking restores the nearest checkpoint (checkpoints.py) and
+replays at most two minutes of recording. A session without an index gets one built in the
+background on first open; until it is ready a seek fast-forwards from the start.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from mmlab.feed.events import replay_events
 from mmlab.feed.session import SessionFormatError, read_meta
 
+from . import checkpoints
 from .stream import BOOK_DEPTH, CONFLATION_MS, STREAM_VERSION, FrameBuilder, error_frame
 
 SPEED_MIN, SPEED_MAX = 0.25, 64.0
@@ -58,6 +59,20 @@ def clamp_speed(x: float) -> float:
     return max(SPEED_MIN, min(SPEED_MAX, float(x)))
 
 
+_INDEXING: set[Path] = set()
+
+
+async def ensure_index(path: Path) -> None:
+    """Build the checkpoint index in a worker thread if it is missing or stale (one build per session)."""
+    if path in _INDEXING or checkpoints.load_index(path) is not None:
+        return
+    _INDEXING.add(path)
+    try:
+        await asyncio.to_thread(checkpoints.build, path)
+    finally:
+        _INDEXING.discard(path)
+
+
 def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
     root = Path(sessions_dir).resolve()
     app = FastAPI(title="mmlab", version=str(STREAM_VERSION))
@@ -86,6 +101,7 @@ def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
                                            "pick an id from GET /api/sessions"))
             await ws.close()
             return
+        asyncio.create_task(ensure_index(root / session))
         try:
             await ReplaySession(ws, root / session, known[session], clamp_speed(speed)).run()
         except WebSocketDisconnect:
@@ -119,16 +135,7 @@ class ReplaySession:
     @staticmethod
     def _fast_forward(path: Path, target: int):
         """Builder state just before release position ``target``, plus the open event iterator."""
-        fb = FrameBuilder()
-        it = replay_events(path)
-        pending = None
-        for ev in it:
-            if ev.pos >= target:
-                pending = ev
-                break
-            fb.apply(ev)
-        fb._dirty.clear()
-        return fb, it, pending
+        return checkpoints.restore(path, target)
 
     async def run(self) -> None:
         await self.ws.send_json({

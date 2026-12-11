@@ -115,7 +115,7 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 **Implemented (backend lane, commit on `feat/v2-recorder`):** `python3 -m mmlab serve` serves the format above for REPLAY. Notes for the UI lane:
 - `GET /api/sessions` lists only finished recordings. A recording still in progress (`status: recording`) is hidden until it completes.
 - CORS allows `http://localhost:*` and `http://127.0.0.1:*`, so a Vite dev server can connect directly.
-- `seek` currently fast-forwards from the session start: about 0.33 s per recorded minute, so up to about 40 s on a 2-hour session. A checkpoint index will make it near-instant; until then, show a "seeking…" state.
+- **Seek:** `seek` restores the nearest checkpoint (the full book every 2 minutes of exchange time, in `<session>/checkpoints/`, git-ignored) and replays at most 2 minutes of recording (≈ 1 s). The server builds the index in the background the first time a session is opened (`python3 -m mmlab index <session>` does it by hand). Until it is ready, a seek fast-forwards from the start, at up to ≈ 40 s on a 2-hour session. The UI should show a "seeking…" state until the next `book` frame arrives.
 - A real 2-minute recording is committed at `fixtures/sessions/btc-usd-2m` for offline development: `python3 -m mmlab serve --sessions fixtures/sessions`.
 - Run `pip install -r requirements.txt` first; it now includes fastapi, uvicorn, websockets, zstandard and sortedcontainers.
 

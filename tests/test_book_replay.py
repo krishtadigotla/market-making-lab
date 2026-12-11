@@ -171,8 +171,12 @@ def test_trades_frames_carry_every_trade_as_decimal_strings():
 # --- server -------------------------------------------------------------------
 
 @pytest.fixture
-def client():
-    return TestClient(create_app(FIX_ROOT))
+def client(tmp_path):
+    """Server over a temp copy, so the background indexer never writes into the repo."""
+    import shutil
+
+    shutil.copytree(FIX, tmp_path / "btc-usd-2m")
+    return TestClient(create_app(tmp_path))
 
 
 def test_sessions_endpoint_lists_the_real_recording(client):
@@ -223,3 +227,41 @@ def test_unknown_session_gets_error_frame(client):
 def test_live_mode_is_reported_not_faked(client):
     with client.websocket_connect("/api/stream?mode=live") as ws:
         assert ws.receive_json()["code"] == "MM-API-002"
+
+
+# --- seek checkpoints -----------------------------------------------------------
+
+def test_checkpoint_restore_equals_replay_from_start(tmp_path):
+    import shutil
+
+    from mmlab.api import checkpoints
+
+    sess = tmp_path / "s"
+    shutil.copytree(FIX, sess)
+    idx = checkpoints.build(sess, every_s=20)
+    assert len(idx["positions"]) >= 4 and checkpoints.load_index(sess) == idx
+    for target in (1, idx["positions"][1], idx["positions"][2] + 37, 2900):
+        fb, _it, pending = checkpoints.restore(sess, target)
+        ref = FrameBuilder()
+        for ev in replay_events(FIX):
+            if ev.pos >= target:
+                break
+            ref.apply(ev)
+        assert fb.book_frame("BTC-USD") == ref.book_frame("BTC-USD")
+        assert pending is None or pending.pos >= target
+
+
+def test_stale_index_is_ignored(tmp_path):
+    import json
+    import shutil
+
+    from mmlab.api import checkpoints
+
+    sess = tmp_path / "s"
+    shutil.copytree(FIX, sess)
+    checkpoints.build(sess, every_s=20)
+    p = checkpoints.index_path(sess)
+    idx = json.loads(p.read_text())
+    idx["records"] = 1
+    p.write_text(json.dumps(idx))
+    assert checkpoints.load_index(sess) is None

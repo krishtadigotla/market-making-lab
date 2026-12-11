@@ -121,10 +121,8 @@ def events_from_message(pos: int, recv_ns: int, msg: dict) -> Iterator[Event]:
 
 def replay_events(session: str | Path, start_pos: int = 0) -> Iterator[Event]:
     """All events of a recorded session in release order, starting at record ``start_pos``."""
-    for rec in iter_records(session):
+    for rec in iter_records(session, start_pos):
         pos = rec["pos"]
-        if pos < start_pos:
-            continue
         if "marker" in rec:
             m = rec["marker"]
             if m == "gap":

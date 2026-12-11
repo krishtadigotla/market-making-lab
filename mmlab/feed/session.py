@@ -92,8 +92,9 @@ def read_meta(path: str | Path) -> dict:
     return meta
 
 
-def iter_records(path: str | Path) -> Iterator[dict]:
-    """Yield records in ``pos`` order. A truncated final line raises SessionFormatError (MM-SES-003)."""
+def iter_records(path: str | Path, start_pos: int = 0) -> Iterator[dict]:
+    """Yield records in ``pos`` order from ``start_pos``. Earlier lines are counted but not parsed.
+    A truncated stream raises SessionFormatError (MM-SES-003)."""
     meta = read_meta(path)
     with open(Path(path) / MESSAGES, "rb") as fh:
         reader = zstandard.ZstdDecompressor().stream_reader(fh, read_across_frames=True)
@@ -103,6 +104,9 @@ def iter_records(path: str | Path) -> Iterator[dict]:
             for line in text:
                 if not line.endswith("\n"):
                     raise SessionFormatError(f"MM-SES-003: truncated record at pos {expected} in {path}")
+                if expected < start_pos:
+                    expected += 1
+                    continue
                 rec = json.loads(line)
                 if rec.get("pos") != expected:
                     raise SessionFormatError(f"MM-SES-003: expected pos {expected}, found {rec.get('pos')}")
