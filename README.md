@@ -2,6 +2,8 @@
 
 A market-making simulator with a price-time-priority order book, plus a fill-analysis toolkit (markouts, PnL attribution, adverse selection). It measures the market maker's core trade-off: you earn the spread from uninformed flow and lose it to traders who know more than you.
 
+> **v2 in progress:** a live-tape latency study. It records real Coinbase BTC-USD order-book data, replays it through a paper market maker with queue-aware fills shown as a three-model PnL band, and measures PnL against order latency and fees. Paper trading only. Design: [docs/designs/market-making-lab-v2.md](docs/designs/market-making-lab-v2.md).
+
 ```
 pip install -r requirements.txt
 python -m pytest

@@ -26,4 +26,42 @@
 **Priority:** P2
 **Depends on:** v1 shipped
 
+### Cross-venue market making comparison (v2 follow-up)
+
+**What:** Add Kraken and/or Binance public L2 recorders to the v2 engine and compare spread capture, adverse selection and latency curves across venues.
+
+**Why:** Shows the engine is venue-agnostic and gives a cross-venue result interviewers find interesting.
+
+**Context:** Deferred in /autoplan CEO review (2026-12-11) as outside v2's blast radius. Reuse the v2 recorder interface and event clock.
+
+**Effort:** human L / CC M
+**Priority:** P3
+**Depends on:** v2 core shipped
+
+### Feed-latency co-location experiment (v2 follow-up)
+
+**What:** Run the recorder from a cloud region near Coinbase's matching engine and compare feed latency and Latency Lab results with a home connection.
+
+**Why:** Turns the latency curve's x-axis into a measured, physical result.
+
+**Context:** Deferred in /autoplan CEO review (2026-12-11): needs new infrastructure and spend.
+
+**Effort:** human M / CC S
+**Priority:** P3
+**Depends on:** v2 core shipped, owner approves cloud spend
+
+### Driver-model flag for decision sensitivity (v2 follow-up)
+- **What:** `--driver-model prob|pess|opt` so a run can drive quoting from a shadow model.
+- **Why:** shows how sensitive the bot's decisions are to the fill assumption, not only its PnL.
+- **Pros:** one more research axis for the Latency Lab write-up. **Cons:** another run dimension to cache and display.
+- **Context:** deferred in the 2026-12-11 DX review; default stays `prob`; record the driver in run metadata and name it in the UI headline.
+- **Depends on:** v2 engine with shadow books.
+
+### Session repair and migrate tools (v2 follow-up)
+- **What:** `mmlab session repair <id>` (trim truncated tail) and `mmlab session migrate <id>` (schema upgrade).
+- **Why:** old recordings stay usable after crashes or schema changes.
+- **Pros:** recordings are expensive (hours of live data). **Cons:** only worth it once real sessions exist.
+- **Context:** deferred in the 2026-12-11 DX review; until then replay refuses with a clear MM-SES code.
+- **Depends on:** session-format spec with `schema_version`.
+
 ## Completed
