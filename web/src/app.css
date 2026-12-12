@@ -70,6 +70,7 @@ kbd.off { opacity: .6; }
 .lrow .bs .bar { right: 0; background: color-mix(in srgb, var(--bid) 16%, transparent); }
 .lrow .as .bar { left: 0; background: color-mix(in srgb, var(--ask) 16%, transparent); }
 .lrow .out { color: var(--muted); }
+.lrow .bs.ours { box-shadow: inset -2px 0 0 var(--ours); } .lrow .as.ours { box-shadow: inset 2px 0 0 var(--ours); }
 .lrow span { position: relative; z-index: 1; }
 .lrow.bb .px { color: var(--bid); } .lrow.ba .px { color: var(--ask); }
 .lrow.ba { box-shadow: inset 0 -1px 0 var(--muted); }
@@ -91,7 +92,7 @@ kbd.off { opacity: .6; }
 .rail .sec { padding: 8px; border-bottom: 1px solid var(--hairline); }
 
 /* tapes */
-.tapes { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.5fr) minmax(0, 1fr); gap: 1px; background: var(--hairline); }
+.tapes { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.1fr) minmax(0, 1fr); gap: 1px; background: var(--hairline); }
 .tapes > section { background: var(--pane); display: flex; flex-direction: column; min-height: 0; }
 .tbody { flex: 1; overflow: auto; min-height: 0; }
 table.t { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -122,3 +123,23 @@ table.t tr.snap td { color: var(--muted); }
   .top .legend { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* bot panels (stream format v1.1) */
+.oursc { color: var(--ours); }
+.pos { color: var(--profit); } .neg { color: var(--loss); }
+.ladfoot.four { height: calc(4 * var(--row)); }
+.lbl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.band { font-size: 13px; margin: 4px 0; }
+.src { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); }
+table.kv { width: 100%; margin-top: 4px; }
+table.kv tr.prim td { font-weight: 600; }
+table.kv tr.bad td { color: var(--loss); }
+table.kv.grid3 { table-layout: fixed; }
+table.kv.grid3 th:first-child, table.kv.grid3 td:first-child { width: 31%; }
+table.kv.inner { margin: 0; }
+table.kv th.prim, table.kv td.prim { font-weight: 600; }
+/* dense tapes: one line per row; numbers never truncate (the pane scrolls), only free text ellipsises */
+.tapes table.t th, .tapes table.t td { white-space: nowrap; }
+.tapes .tbody { overflow-x: auto; }
+.tapes td.msg { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+table.kv.inner th:first-child, table.kv.inner td:first-child { width: 14%; }

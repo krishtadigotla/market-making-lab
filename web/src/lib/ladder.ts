@@ -1,5 +1,6 @@
 // Price-ladder rows from a stream `book` frame, in exact integer units (no float sums).
 import { decimals, fromUnits, group, toUnits, trimTo } from './decimal';
+import { queueRange, type QuoteSide, type QuotesFrame } from './bot';
 import type { BookFrame, Level } from './stream';
 
 export const AGGS = ['0.01', '0.10', '1', '10'];
@@ -12,7 +13,10 @@ export type LadderRow = {
   bidOut: boolean; askOut: boolean;         // past the deepest level the stream sent: unknown, not empty
   bidEdge: boolean; askEdge: boolean;       // the deepest bucket: may hold levels the stream cut off
   topBid: boolean; topAsk: boolean;
+  ourBid: QuoteSide | null; ourAsk: QuoteSide | null;   // our resting order in this bucket (quotes frame)
 };
+
+export const queueText = (q: QuoteSide) => { const r = queueRange(q.queue_ahead); return r ? (r[0] === r[1] ? r[0] : `${r[0]}–${r[1]}`) : 'pending'; };
 
 function bucket(levels: Level[], side: 'bid' | 'ask', agg: bigint, pd: number, sd: number): Map<bigint, bigint> {
   const out = new Map<bigint, bigint>();
@@ -25,18 +29,22 @@ function bucket(levels: Level[], side: 'bid' | 'ask', agg: bigint, pd: number, s
 }
 
 /**
- * `n` rows centred on the touch. `center` is the bucket kept in the middle between calls (so the
+ * `n` rows centred on the mid between the touches. `center` is the bucket kept in the middle between calls (so the
  * ladder only recentres when the touch leaves the middle third); pass back the returned one.
  */
-export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigint | null): { rows: LadderRow[]; center: bigint | null; aggOk: boolean } {
+export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigint | null, quotes: QuotesFrame | null = null): { rows: LadderRow[]; center: bigint | null; aggOk: boolean } {
   const all = [...b.bids, ...b.asks];
   if (!all.length) return { rows: [], center: null, aggOk: true };
   const pd = Math.max(...all.map((l) => decimals(l[0]))), sd = Math.max(...all.map((l) => decimals(l[1])));
   if (decimals(aggStr.replace(/0+$/, '').replace(/\.$/, '')) > pd) return { rows: [], center, aggOk: false };
   const agg = toUnits(trimTo(aggStr, 0), pd), adp = decimals(trimTo(aggStr, 0));
   const bm = bucket(b.bids, 'bid', agg, pd, sd), am = bucket(b.asks, 'ask', agg, pd, sd);
+  const qd = Math.max(pd, quotes?.bid ? decimals(quotes.bid.price) : 0, quotes?.ask ? decimals(quotes.ask.price) : 0);
+  const keyOf = (price: string, side: 'bid' | 'ask') => { const u = toUnits(price, qd) / 10n ** BigInt(qd - pd); return side === 'bid' ? (u / agg) * agg : ((u + agg - 1n) / agg) * agg; };
+  const ourB = quotes?.bid ? keyOf(quotes.bid.price, 'bid') : null, ourA = quotes?.ask ? keyOf(quotes.ask.price, 'ask') : null;
   const bk = [...bm.keys()].sort((x, y) => (x < y ? 1 : -1)), ak = [...am.keys()].sort((x, y) => (x < y ? -1 : 1));
-  const top = ak[0] ?? bk[0];
+  // Centre on the mid bucket, so both touches stay on screen even when the spread is wide.
+  const top = bk[0] != null && ak[0] != null ? ((bk[0] + ak[0]) / 2n / agg) * agg : ak[0] ?? bk[0];
   const half = BigInt(Math.floor(n / 2)), third = Math.floor(n / 3);
   let c = center ?? top;
   const idx = Number((c - top) / agg) + Math.floor(n / 2);
@@ -56,6 +64,7 @@ export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigi
       bidOut: deepB != null && k < deepB, askOut: deepA != null && k > deepA,
       bidEdge: k === deepB && agg > 1n, askEdge: k === deepA && agg > 1n,
       topBid: k === bk[0], topAsk: k === ak[0],
+      ourBid: k === ourB ? quotes!.bid : null, ourAsk: k === ourA ? quotes!.ask : null,
     });
   }
   return { rows, center: c, aggOk: true };

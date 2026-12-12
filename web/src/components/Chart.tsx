@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GapWindow, SeriesPoint } from '../lib/stream';
+import type { FillFrame, QuotePoint } from '../lib/bot';
 import { group } from '../lib/decimal';
 import { px, utc } from '../lib/format';
 
@@ -8,10 +9,10 @@ const isPt = (p: SeriesPoint): p is Pt => !('brk' in p);
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-type Props = { series: SeriesPoint[]; gaps: GapWindow[]; time: number; start: number; windowMs: number | null };
+type Props = { series: SeriesPoint[]; quotes?: QuotePoint[]; fills?: FillFrame[]; gaps: GapWindow[]; time: number; start: number; windowMs: number | null };
 
 /** Mid and microprice from the streamed book frames received so far (no look-ahead). Breaks at gaps and seeks. */
-export function Chart({ series, gaps, time, start, windowMs }: Props) {
+export function Chart({ series, quotes = [], fills = [], gaps, time, start, windowMs }: Props) {
   const wrap = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [hover, setHover] = useState<{ x: number; y: number; p: Pt } | null>(null);
@@ -28,7 +29,7 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     const dpr = devicePixelRatio || 1, W = size.w, H = size.h;
     c.width = W * dpr; c.height = H * dpr;
     const ctx = c.getContext('2d')!; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
-    const col = { text: css('--text'), muted: css('--muted'), hair: css('--hairline'), alert: css('--alert'), ground: css('--ground') };
+    const col = { text: css('--text'), muted: css('--muted'), hair: css('--hairline'), alert: css('--alert'), ground: css('--ground'), ours: css('--ours') };
     const padR = 84, padB = 18, padT = 8, pw = W - padR, ph = H - padB - padT;
     const t1 = time, t0 = windowMs ? Math.max(start, t1 - windowMs) : start;
     const span = Math.max(1, t1 - t0);
@@ -47,6 +48,10 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     }
     let yLo = Infinity, yHi = -Infinity;
     for (const p of pts) { yLo = Math.min(yLo, p.mid, p.micro); yHi = Math.max(yHi, p.mid, p.micro); }
+    // our quotes and fills in this window widen the range so they are never drawn off-canvas
+    const qv = quotes.filter((q) => q.t >= t0 && q.t <= t1), fv = fills.filter((f) => f.ts_exch_us != null && f.ts_exch_us / 1000 >= t0 && f.ts_exch_us / 1000 <= t1);
+    for (const q of qv) for (const v of [q.bid, q.ask]) if (v != null) { yLo = Math.min(yLo, v); yHi = Math.max(yHi, v); }
+    for (const f of fv) { const v = parseFloat(f.price); yLo = Math.min(yLo, v); yHi = Math.max(yHi, v); }
     const pad = Math.max((yHi - yLo) * 0.1, 0.5); yLo -= pad; yHi += pad;
     const Y = (v: number) => padT + ((yHi - v) / (yHi - yLo)) * ph;
     // grid + price axis
@@ -79,12 +84,36 @@ export function Chart({ series, gaps, time, start, windowMs }: Props) {
     };
     line('micro', col.muted, 1, [4, 3]);
     line('mid', col.text, 1.5, []);
+    // our resting quotes (quotes frames): steps, lifted where a side is null
+    if (quotes.length) {
+      let i0 = 0; while (i0 < quotes.length && quotes[i0].t < t0) i0++;
+      const seg = quotes.slice(Math.max(0, i0 - 1)).filter((q) => q.t <= t1);
+      ctx.strokeStyle = col.ours; ctx.lineWidth = 1;
+      for (const side of ['bid', 'ask'] as const) {
+        ctx.beginPath(); let prev: number | null = null;
+        for (const q of seg) {
+          const x = Math.max(0, X(q.t)), v = q[side];
+          if (prev != null) ctx.lineTo(x, Y(prev));
+          if (v == null) { prev = null; continue; }
+          if (prev == null) ctx.moveTo(x, Y(v)); else ctx.lineTo(x, Y(v));
+          prev = v;
+        }
+        if (prev != null && seg.length) ctx.lineTo(X(t1), Y(prev));
+        ctx.stroke();
+      }
+    }
+    // our fills (primary model): ▲ buy, ▼ sell, at the fill price
+    ctx.fillStyle = col.ours;
+    for (const f of fv) {
+      const x = X(f.ts_exch_us! / 1000), y = Y(parseFloat(f.price)), d = f.side === 'buy' ? 1 : -1;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 4, y + 7 * d); ctx.lineTo(x + 4, y + 7 * d); ctx.closePath(); ctx.fill();
+    }
     // last mid tag
     const last = pts[pts.length - 1], ly = Y(last.mid);
     ctx.fillStyle = col.ground; ctx.fillRect(pw + 1, ly - 9, padR - 2, 18);
     ctx.strokeStyle = col.text; ctx.strokeRect(pw + 1.5, ly - 8.5, padR - 3, 17);
     ctx.fillStyle = col.text; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(group(last.midS), pw + 6, ly);
-  }, [series, gaps, time, start, windowMs, size]);
+  }, [series, quotes, fills, gaps, time, start, windowMs, size]);
 
   const onMove = (e: React.MouseEvent) => {
     const g = geom.current; if (!g) return;

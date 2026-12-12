@@ -5,10 +5,14 @@ import { bookState } from '../lib/stream';
 import { useSessionList, useStream } from '../lib/useStream';
 import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
+import { DeskPanel, FillsTable, InventoryPanel, MarkoutsPanel, PnlPanel, TierSelect, usd } from './BotPanels';
+import { queueText } from '../lib/ladder';
+import type { Model } from '../lib/bot';
 import { Ladder, LADDER_LABEL } from './Ladder';
 import { PlayButton, Readout, SpeedSelect, Timeline } from './Transport';
 
-const NEEDS_ENGINE = 'Needs the paper execution engine — not built yet.';
+const BOT_OFF = 'This session streams without the bot (hello.bot is null), so there are no bot figures.';
+const TICKET = 'Manual orders arrive with the ticket milestone: the server answers order and cancel controls with MM-API-005 for now.';
 const FEED_COLOR: Record<string, string> = { replay: 'var(--profit)', live: 'var(--profit)', gap: 'var(--alert)', stale: 'var(--alert)', ended: 'var(--muted)', connecting: 'var(--muted)' };
 
 /** Replay Terminal, layout 1C with the session timeline under the grid and bot panels in place. */
@@ -19,10 +23,12 @@ export function Terminal() {
   useEffect(() => { if (list.kind === 'ready' && selId === null && list.sessions.length) setSelId(list.sessions[0].id); }, [list, selId]);
   const { client } = useStream(selId);
 
-  const [agg, setAgg] = useState('1');
+  const [agg, setAgg] = useState('0.01');
   const [chartWin, setChartWin] = useState<number | null>(60000);
   const [view, setView] = useState<'term' | 'lab'>('term');
-  const [overlay, setOverlay] = useState<null | 'keys' | 'palette'>(null);
+  const [overlay, setOverlay] = useState<null | 'keys' | 'palette' | 'resume'>(null);
+  const [tierSel, setTier] = useState<string | null>(null);
+  const [fillsModel, setFillsModel] = useState<Model | null>(null);
 
   const m = client?.model ?? null;
   const st = m?.status ?? null;
@@ -45,6 +51,7 @@ export function Terminal() {
       const t = e.target as HTMLElement;
       if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
       if (e.metaKey || e.ctrlKey) { if (e.key.toLowerCase() === 'k') { e.preventDefault(); setOverlay('palette'); } return; }
+      if (e.key === 'Escape' && e.shiftKey) { e.preventDefault(); client?.kill(); return; } // KILL: no confirmation (design review 6A-1)
       if (e.key === 'Escape') { setOverlay(null); return; }
       if (overlay) return;
       if (e.key === ' ') { e.preventDefault(); togglePlay(); }
@@ -55,7 +62,7 @@ export function Terminal() {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [togglePlay, stepBy, overlay]);
+  }, [togglePlay, stepBy, overlay, client]);
 
   const hello = m?.hello ?? null;
   const ses = hello?.session ?? null;
@@ -69,6 +76,17 @@ export function Terminal() {
     onPlay: togglePlay, onSpeed: (x: number) => client.speed(x), onSeek: (p: number) => client.seek(p),
   } : null;
   const products = hello?.products ?? [];
+  const bot = hello?.bot ?? null;
+  const bs = m?.bot ?? null;
+  const product = bot?.products[0] ?? products[0] ?? '';
+  const params = bot?.params[product] ?? null;
+  const tier = tierSel && bot?.fee_tiers.includes(tierSel) ? tierSel : params?.risk_tier ?? bot?.fee_tiers[0] ?? '';
+  const fModel: Model = fillsModel ?? bot?.primary_model ?? 'probabilistic';
+  const pnl = bs?.pnl[product];
+  const band = pnl?.band[tier];
+  const risk = bs?.risk ?? null;
+  const kill = risk?.kill ?? null;
+  const quotes = bs?.quotes[product] ?? null;
   const feed = client?.conn === 'closed' ? 'disconnected' : client?.conn === 'connecting' ? 'connecting' : st?.feed ?? 'connecting';
 
   return (
@@ -108,13 +126,22 @@ export function Terminal() {
       <section className="strip" role="region" aria-label="Status strip">
         <span title="Release position from the stream / records in the session (mmlab serve)"><span className="k">Msg</span><span className="num">{tp ? `${int(Math.max(0, tp.pos) + 1)} / ${int(total)}` : '—'}</span></span>
         <span title="duration_s from /api/sessions: recorder start to end, local clock"><span className="k">Rec</span><span className="num">{ses?.duration_s != null ? `${ses.duration_s} s` : '—'}</span></span>
-        <span title={NEEDS_ENGINE}><span className="k">PnL</span><span className="muted">— no engine</span></span>
-        <span title={NEEDS_ENGINE}><span className="k">Inv</span><span className="muted">—</span></span>
-        <span title={NEEDS_ENGINE}><span className="k">Fills</span><span className="muted">—</span></span>
+        <span title={bot ? `pnl frame, tier ${tier}: primary (${bot.primary_model}) total, then the band min … max across the 3 fill models` : BOT_OFF}><span className="k">PnL {tier}</span>
+          {band ? <span className="num"><b className={band.primary.startsWith('-') ? 'neg' : /[1-9]/.test(band.primary) ? 'pos' : ''}>{usd(band.primary)}</b> <span className="muted">[{usd(band.min)} … {usd(band.max)}]</span></span> : <span className="muted">—</span>}</span>
+        <span title={bot ? 'risk frame: primary inventory / max position' : BOT_OFF}><span className="k">Inv</span><span className="num">{risk && risk.products[product] ? `${risk.products[product].inventory[bot!.primary_model]} / ±${risk.products[product].max_position}` : '—'}</span></span>
+        <span title={bot ? 'pnl frame: primary model fills' : BOT_OFF}><span className="k">Fills</span><span className="num">{pnl ? pnl.models[bot!.primary_model]?.fills ?? '—' : '—'}</span></span>
         <span title="WARN and ERROR entries in the event log"><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
         <span className="spacer" />
-        <span className="muted mini">Recorded market only · no bot in this build</span>
-        <button className="kill" disabled title="No bot is running in Replay yet; KILL arrives with the execution engine (Shift+Esc)">KILL <kbd>⇧Esc</kbd></button>
+        {bot && !bot.fee_table.verified && <span className="mini alertc" title={`Fee table: ${bot.fee_table.source ?? 'unknown source'}, retrieved ${bot.fee_table.retrieved ?? '—'}`}>fees unverified</span>}
+        <span className="muted mini">{bot ? `Paper bot · ${product} · no real orders` : 'Recorded market only · bot off'}</span>
+        {kill?.engaged ? (
+          <>
+            <span className="mini neg" role="status">KILLED{kill.by ? ` by ${kill.by === 'max_loss' ? 'max loss' : 'user'}` : ''}{kill.since_us ? ` · ${utc(kill.since_us / 1000)}` : ''}</span>
+            <button onClick={() => setOverlay('resume')} title="Clear the kill (asks to confirm); quoting restarts at the back of the queue">Resume…</button>
+          </>
+        ) : (
+          <button className="kill" disabled={!bot || client?.conn !== 'open'} onClick={() => client?.kill()} title={bot ? 'Halt every product now: resting orders cancel with the cancel latency (Shift+Esc, no confirmation)' : BOT_OFF}>KILL <kbd>⇧Esc</kbd></button>
+        )}
       </section>
 
       <div className="announce sr" aria-live="polite">{m && m.log.length ? `${m.log[m.log.length - 1].level}: ${m.log[m.log.length - 1].msg}` : ''}</div>
@@ -134,14 +161,15 @@ export function Terminal() {
                 {(() => { const s = bookState(book, m!.seekingTo != null); return s === 'two-sided' ? book!.spread != null && <span className="mini num" title="spread from the book frame">spread {book!.spread}</span> : <span className={'mini ' + (s === 'invalid' ? 'alertc' : 'muted')} role="status">{LADDER_LABEL[s]}</span>; })()}
               </div>
               <div className="lrow lhead"><div>Bid</div><div style={{ justifyContent: 'center' }}>Price</div><div style={{ justifyContent: 'flex-start' }}>Ask</div></div>
-              <Ladder book={book} agg={agg} seeking={m!.seekingTo != null} />
-              <div className="ladfoot num" title="best_bid, best_ask and mid fields of the latest book frame from mmlab serve">
+              <Ladder book={book} agg={agg} seeking={m!.seekingTo != null} quotes={quotes} />
+              <div className={'ladfoot num' + (bot ? ' four' : '')} title="best_bid, best_ask and mid fields of the latest book frame; ours from the quotes frame">
                 <div>{book?.valid && book.mid != null ? <>bid {group(book.best_bid!)} · ask {group(book.best_ask!)}</> : '—'}</div>
                 <div>{book?.valid && book.mid != null ? <>mid {group(book.mid)}</> : ''} <span className="muted">· book top {hello!.book_depth} · {hello!.conflation_ms} ms</span></div>
+                {bot && (['bid', 'ask'] as const).map((sd) => { const q = quotes?.[sd]; return <div key={sd} className="oursc" title="Our order, quotes frame: remaining @ price, state when not live, q = visible size ahead (min–max across the 3 fill models)">{sd} {q ? `${q.remaining}@${group(q.price)}${q.state === 'live' ? '' : ` ${q.state}`} q ${queueText(q)}` : '—'}</div>; })}
               </div>
 <div className="ticket" aria-label="Paper order ticket">
                 <div className="lbl">Paper order</div>
-                <div className="empty-label">{NEEDS_ENGINE} Clicking the ladder places nothing yet.</div>
+                <div className="empty-label">{TICKET}</div>
               </div>
             </section>
 
@@ -151,15 +179,24 @@ export function Terminal() {
                 <div className="seg" aria-label="Window">
                   {([[30000, '30s'], [60000, '1m'], [null, 'all']] as const).map(([w, l]) => <button key={l} aria-pressed={chartWin === w} onClick={() => setChartWin(w)}>{l}</button>)}
                 </div>
-                <div className="legend"><span title="mid field of each book frame"><i>—</i> mid (book)</span><span title="computed exactly in the UI from the top bid and ask level of each book frame"><i>┄</i> microprice (top level)</span><span><i className="alertc">▒</i> feed gap</span><span className="muted">quotes &amp; fills: no engine yet</span></div>
+                <div className="legend"><span title="mid field of each book frame"><i>—</i> mid (book)</span><span title="computed exactly in the UI from the top bid and ask level of each book frame"><i>┄</i> microprice (top level)</span><span><i className="alertc">▒</i> feed gap</span>{bot ? <><span title="price of our resting orders, quotes frames"><i className="oursc">—</i> our quotes</span><span title={`${bot.primary_model} fills, fill frames`}><i className="oursc">▲▼</i> our fills</span></> : <span className="muted">bot off</span>}</div>
               </div>
-              <Chart series={m!.series} gaps={m!.gaps} time={tUs != null ? tUs / 1000 : 0} start={ses?.started_us != null ? ses.started_us / 1000 : 0} windowMs={chartWin} />
+              <Chart series={m!.series} quotes={bs!.quoteSeries[product] ?? []} fills={bot ? bs!.fills.filter((f) => f.model === bot.primary_model && f.product === product) : []} gaps={m!.gaps} time={tUs != null ? tUs / 1000 : 0} start={ses?.started_us != null ? ses.started_us / 1000 : 0} windowMs={chartWin} />
             </section>
 
             <aside className="rail" aria-label="PnL, inventory, markouts and desk metrics">
-              {['PnL · band across 3 fill models', 'Inventory & realized vol', 'Markouts · 1 / 5 / 10 / 30 s', 'Desk metrics'].map((t) => (
-                <div className="sec" key={t}><div className="lbl">{t}</div><div className="empty-label">{NEEDS_ENGINE}</div></div>
-              ))}
+              {bot ? (
+                <>
+                  <div className="sec"><div className="lbl-row"><span className="lbl">PnL · band across 3 fill models</span><TierSelect bot={bot} tier={tier} onTier={setTier} /></div><PnlPanel bot={bot} st={bs!} product={product} tier={tier} /></div>
+                  <div className="sec"><div className="lbl">Inventory &amp; realized vol</div><InventoryPanel bot={bot} st={bs!} product={product} /></div>
+                  <div className="sec"><div className="lbl">Markouts · {bot.markout_horizons_s.join(' / ')} s</div><MarkoutsPanel bot={bot} st={bs!} product={product} /></div>
+                  <div className="sec"><div className="lbl">Desk metrics</div><DeskPanel st={bs!} product={product} /></div>
+                </>
+              ) : (
+                ['PnL · band across 3 fill models', 'Inventory & realized vol', 'Markouts', 'Desk metrics'].map((t) => (
+                  <div className="sec" key={t}><div className="lbl">{t}</div><div className="empty-label">{BOT_OFF}</div></div>
+                ))
+              )}
             </aside>
           </main>
 
@@ -172,8 +209,10 @@ export function Terminal() {
 
           <div className="tapes">
 <section aria-label="Our fills">
-              <div className="pane-h"><span className="lbl">Our fills</span></div>
-              <div className="empty">No fills. {NEEDS_ENGINE} This replay shows the recorded market only.</div>
+              <div className="pane-h"><span className="lbl">Our fills</span>
+                {bot && <select aria-label="Fill model" value={fModel} onChange={(e) => setFillsModel(e.target.value as Model)}>{bot.models.map((x) => <option key={x} value={x}>{x}{x === bot.primary_model ? ' (primary)' : ''}</option>)}</select>}
+                <span className="mini">fill + markout frames · fee {tier}</span></div>
+              <div className="tbody">{bot ? <FillsTable bot={bot} st={bs!} model={fModel} tier={tier} /> : <div className="empty">{BOT_OFF}</div>}</div>
             </section>
             <section aria-label="Time and sales">
               <div className="pane-h"><span className="lbl">Time &amp; sales</span><span className="mini">{products[0]} · trades frames · exch time</span></div>
@@ -198,7 +237,7 @@ export function Terminal() {
                   <thead><tr><th>Time</th><th className="l">Level</th><th className="l">Event</th></tr></thead>
                   <tbody>
                     {m!.log.slice().reverse().map((l, i) => (
-                      <tr key={i}><td title="exchange time">{l.tUs != null ? utc(l.tUs / 1000) : '—'}</td><td className={'l ' + (l.level === 'INFO' ? 'muted' : l.level === 'WARN' ? 'alertc' : 'neg')}>{l.level}</td><td className="l sans">{l.msg}</td></tr>
+                      <tr key={i} title={l.msg}><td title="exchange time">{l.tUs != null ? utc(l.tUs / 1000) : '—'}</td><td className={'l ' + (l.level === 'INFO' ? 'muted' : l.level === 'WARN' ? 'alertc' : 'neg')}>{l.level}</td><td className="l sans msg">{l.msg}</td></tr>
                     ))}
                   </tbody>
                 </table>
@@ -211,15 +250,20 @@ export function Terminal() {
 
       {overlay && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setOverlay(null); }}>
-          <div className="dlg" role="dialog" aria-modal="true" aria-label={overlay === 'keys' ? 'Hotkeys' : 'Command palette'}>
-            <div className="pane-h"><span className="lbl">{overlay === 'keys' ? 'Hotkeys' : 'Command palette'}</span><span className="spacer" /><button onClick={() => setOverlay(null)} aria-label="Close">×</button></div>
-            {overlay === 'keys' ? (
+          <div className="dlg" role="dialog" aria-modal="true" aria-label={overlay === 'keys' ? 'Hotkeys' : overlay === 'resume' ? 'Resume quoting' : 'Command palette'}>
+            <div className="pane-h"><span className="lbl">{overlay === 'keys' ? 'Hotkeys' : overlay === 'resume' ? 'Resume quoting' : 'Command palette'}</span><span className="spacer" /><button onClick={() => setOverlay(null)} aria-label="Close">×</button></div>
+            {overlay === 'resume' ? (
+              <div className="body">
+                <p style={{ marginTop: 0 }}>Clear the kill{kill?.reason ? ` (${kill.reason})` : ''}? Quoting restarts at the back of the queue. This is recorded as a control in the replay.</p>
+                <button onClick={() => { client?.resume(); setOverlay(null); }} autoFocus>Resume quoting</button> <button onClick={() => setOverlay(null)}>Cancel</button>
+              </div>
+            ) : overlay === 'keys' ? (
               <div className="keys">
                 <kbd>Space</kbd><span>Play / pause replay</span><kbd>← →</kbd><span>Pause and step one recorded message</span>
                 <kbd>PgUp PgDn</kbd><span>Timeline: jump 1% (Home / End: start / end)</span>
                 <kbd>Esc</kbd><span>Close panel</span><kbd>⌘K</kbd><span>Command palette</span><kbd>?</kbd><span>This sheet</span>
-                <kbd className="off">B S ⇧B ⇧S C ⇧C</kbd><span className="muted">Paper orders — need the execution engine</span>
-                <kbd className="off">⇧Esc</kbd><span className="muted">KILL — needs a running bot</span>
+                <kbd className="off">B S ⇧B ⇧S C ⇧C</kbd><span className="muted">Manual orders: ticket milestone (server: MM-API-005)</span>
+                <kbd className={bot ? '' : 'off'}>⇧Esc</kbd><span className={bot ? '' : 'muted'}>KILL: halt every product, no confirmation{bot ? '' : ' (bot off)'}</span>
               </div>
             ) : (
               <div className="body"><p className="muted" style={{ margin: 0 }}>Saved queries need the query layer (mmlab/api), which isn't built yet.</p></div>
