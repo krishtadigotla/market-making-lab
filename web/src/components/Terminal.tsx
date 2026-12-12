@@ -3,6 +3,7 @@ import { group } from '../lib/decimal';
 import { AGGS, LADDER_LABEL } from '../lib/ladder';
 import { bookState, type LogEntry, type Trade } from '../lib/stream';
 import { useSessionList, useStream } from '../lib/useStream';
+import { DEFAULT_LIVE_PRODUCT, LATENCY_SOURCE, MODE_LABEL, MODE_TITLE, PAPER, latencyText, modeOf, sourceFromSearch, type Mode, type Source } from '../lib/source';
 import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
 import { DeskPanel, FillsTable, InventoryPanel, MarkoutsPanel, PnlPanel, TierSelect, usd } from './BotPanels';
@@ -12,16 +13,27 @@ import { Ladder } from './Ladder';
 import { PlayButton, Readout, SpeedSelect, Timeline } from './Transport';
 
 const BOT_OFF = 'This session streams without the bot (hello.bot is null), so there are no bot figures.';
-const TICKET = 'Manual orders arrive with the ticket milestone: the server answers order and cancel controls with MM-API-005 for now.';
 const FEED_COLOR: Record<string, string> = { replay: 'var(--profit)', live: 'var(--profit)', gap: 'var(--alert)', stale: 'var(--alert)', ended: 'var(--muted)', connecting: 'var(--muted)' };
 
-/** Replay Terminal, layout 1C with the session timeline under the grid and bot panels in place. */
+/** Terminal, layout 1C: a recording (REPLAY, session timeline under the grid) or the live feed (LIVE), bot panels in place. */
 export function Terminal() {
   const [list, reloadList] = useSessionList();
   const [selId, setSelId] = useState<string | null>(null);
   const sessions = useMemo(() => (list.kind === 'ready' ? list.sessions : []), [list]);
   useEffect(() => { if (list.kind === 'ready' && selId === null && list.sessions.length) setSelId(list.sessions[0].id); }, [list, selId]);
-  const { client } = useStream(selId);
+  const initial = useMemo(() => sourceFromSearch(location.search), []);
+  const [asked, setAsked] = useState<Mode>(initial.mode);
+  const [liveProduct, setLiveProduct] = useState(initial.product);
+  const [attempt, setAttempt] = useState(0);
+  const source: Source | null = asked === 'live' ? { kind: 'live', product: liveProduct } : selId ? { kind: 'replay', session: selId } : null;
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    if (asked === 'live') { q.set('mode', 'live'); q.set('product', liveProduct); } else { q.delete('mode'); q.delete('product'); }
+    const qs = q.toString();
+    history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
+  }, [asked, liveProduct]);
+  const liveProducts = useMemo(() => [...new Set([DEFAULT_LIVE_PRODUCT, liveProduct, ...sessions.flatMap((x) => x.products)])].sort(), [sessions, liveProduct]);
+  const { client } = useStream(source, attempt);
 
   const [agg, setAgg] = useState('0.01');
   const [chartWin, setChartWin] = useState<number | null>(60000);
@@ -32,19 +44,21 @@ export function Terminal() {
 
   const m = client?.model ?? null;
   const st = m?.status ?? null;
+  const mode = modeOf(m?.hello ?? null, asked);
+  const live = mode === 'live';
   const ended = st?.feed === 'ended';
   const playing = !!st?.playing;
   const togglePlay = useCallback(() => {
-    if (!client) return;
+    if (!client || live) return;
     if (ended) { client.seek(0); client.play(); } else if (client.model.status?.playing) client.pause(); else client.play();
-  }, [client, ended]);
+  }, [client, ended, live]);
   // The server's seek(N) leaves the state just before N, so one step forward is seek(pos + 2).
   const stepBy = useCallback((dir: 1 | -1) => {
-    if (!client) return;
+    if (!client || live) return;
     client.pause();
     const cur = client.model.pos;
     client.seek(dir === 1 ? cur + 2 : Math.max(0, cur));
-  }, [client]);
+  }, [client, live]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -71,7 +85,7 @@ export function Terminal() {
   const warnCount = m ? m.counts.WARN + m.counts.HALT + m.counts.ERROR : 0;
   const tUs = m?.tUs ?? null;
   const total = ses?.records ?? 1;
-  const tp = client && m ? {
+  const tp = client && m && !live ? {
     playing, speed: st?.speed ?? hello?.speed ?? 1, pos: m.seekingTo ?? m.pos, total,
     onPlay: togglePlay, onSpeed: (x: number) => client.speed(x), onSeek: (p: number) => client.seek(p),
   } : null;
@@ -93,39 +107,55 @@ export function Terminal() {
     <div className="app">
       <header className="top" role="banner" aria-label="Top bar">
         <span className="wordmark">mmlab</span>
-        <select aria-label="Symbol" disabled={products.length < 2} value={products[0] ?? ''}>
-          {products.length ? products.map((p) => <option key={p}>{p}</option>) : <option value="">—</option>}
-        </select>
+        {asked === 'live' ? (
+          <select aria-label="Live product" title="Product for the live paper bot (?product= on the live stream)" value={liveProduct} onChange={(e) => setLiveProduct(e.target.value)}>
+            {liveProducts.map((p) => <option key={p}>{p}</option>)}
+          </select>
+        ) : (
+          <select aria-label="Symbol" disabled={products.length < 2} value={products[0] ?? ''}>
+            {products.length ? products.map((p) => <option key={p}>{p}</option>) : <option value="">—</option>}
+          </select>
+        )}
         <div className="seg" role="tablist" aria-label="View">
           <button role="tab" aria-selected={view === 'term'} onClick={() => setView('term')}>Terminal</button>
           <button role="tab" aria-selected={view === 'lab'} onClick={() => setView('lab')}>Lab</button>
         </div>
-        <div className="seg" aria-label="Source">
-          <button disabled title="No live event source yet (mmlab live source not built)">LIVE</button>
-          <button aria-pressed="true">REPLAY</button>
+        <div className="seg mode" role="group" aria-label="Source">
+          {(['live', 'replay'] as const).map((k) => <button key={k} className={k} aria-pressed={asked === k} title={MODE_TITLE[k]} onClick={() => setAsked(k)}>{MODE_LABEL[k]}</button>)}
         </div>
-        <select aria-label="Recorded session" value={selId ?? ''} onChange={(e) => setSelId(e.target.value)} disabled={list.kind !== 'ready' || !sessions.length}>
+        {asked === 'live' ? (
+          <span className="mini num muted" title="hello.session.id: every live session is also a recording; it appears in the session list once it ends">{ses ? `recording → sessions/${ses.id}` : 'live session starting…'}</span>
+        ) : <select aria-label="Recorded session" value={selId ?? ''} onChange={(e) => setSelId(e.target.value)} disabled={list.kind !== 'ready' || !sessions.length}>
           {!sessions.length && <option value="">no sessions</option>}
           {sessions.map((s) => (
             <option key={s.id} value={s.id}>
               {s.id}{s.status && s.status !== 'complete' ? ` · ${s.status}` : ''}
             </option>
           ))}
-        </select>
+        </select>}
         <span className="spacer" />
         {client && (
-          <span className="pill" style={{ color: FEED_COLOR[feed] ?? 'var(--loss)' }} title={feed === 'gap' ? 'Sequence gap or disconnect in the recording: book invalid until the next snapshot' : feed === 'disconnected' ? client.closeReason : 'Stream state from mmlab serve'}>
-            <span className="dot" /><span className="t">Coinbase · {feed === 'gap' ? 'gap · book invalid' : feed}{st?.latency_ms != null ? ` · ${Math.round(st.latency_ms)} ms` : ''}</span>
+          <span className="pill" style={{ color: FEED_COLOR[feed] ?? 'var(--loss)' }} title={feed === 'gap' ? `Sequence gap or disconnect in the ${live ? 'live feed' : 'recording'}: book invalid until the next snapshot` : feed === 'stale' ? 'Nothing received from Coinbase for more than 2 s (status.feed)' : feed === 'disconnected' ? client.closeReason : 'status.feed from mmlab serve'}>
+            <span className="dot" /><span className="t">Coinbase · {feed === 'gap' ? 'gap · book invalid' : feed}</span>
           </span>
         )}
+        {client && live && client.conn === 'closed' && <button onClick={() => setAttempt((a) => a + 1)} title="Open the live stream again; it resumes from the current state">Reconnect</button>}
+        {live && <span className="num" title={LATENCY_SOURCE}><span className="k">Feed latency</span> {latencyText(st, mode)} <span className="muted mini">· status frame</span></span>}
         <span className="num clock" title="Latest Coinbase exchange timestamp in the stream"><span className="k">Exch</span> {tUs != null ? `${utc(tUs / 1000)} UTC` : '--:--:--.--- UTC'}</span>
         <button onClick={() => setOverlay('palette')} title="Command palette (⌘K / Ctrl+K)">⌘K</button>
         <button onClick={() => setOverlay('keys')} aria-label="Hotkeys">?</button>
       </header>
 
       <section className="strip" role="region" aria-label="Status strip">
-        <span title="Release position from the stream / records in the session (mmlab serve)"><span className="k">Msg</span><span className="num">{tp ? `${int(Math.max(0, tp.pos) + 1)} / ${int(total)}` : '—'}</span></span>
-        <span title="duration_s from /api/sessions: recorder start to end, local clock"><span className="k">Rec</span><span className="num">{ses?.duration_s != null ? `${ses.duration_s} s` : '—'}</span></span>
+        <span title={MODE_TITLE[mode]}><span className="k">Mode</span><b className={'modec ' + mode}>{MODE_LABEL[mode]}</b></span>
+        {live ? (
+          <span title="Latest release position in the live stream (the recording's record index)"><span className="k">Msg</span><span className="num">{m && m.pos >= 0 ? int(m.pos + 1) : '—'}</span></span>
+        ) : (
+          <>
+            <span title="Release position from the stream / records in the session (mmlab serve)"><span className="k">Msg</span><span className="num">{tp ? `${int(Math.max(0, tp.pos) + 1)} / ${int(total)}` : '—'}</span></span>
+            <span title="duration_s from /api/sessions: recorder start to end, local clock"><span className="k">Rec</span><span className="num">{ses?.duration_s != null ? `${ses.duration_s} s` : '—'}</span></span>
+          </>
+        )}
         <span title={bot ? `pnl frame, tier ${tier}: primary (${bot.primary_model}) total, then the band min … max across the 3 fill models` : BOT_OFF}><span className="k">PnL {tier}</span>
           {band ? <span className="num"><b className={band.primary.startsWith('-') ? 'neg' : /[1-9]/.test(band.primary) ? 'pos' : ''}>{usd(band.primary)}</b> <span className="muted">[{usd(band.min)} … {usd(band.max)}]</span></span> : <span className="muted">—</span>}</span>
         <span title={bot ? 'risk frame: primary inventory / max position' : BOT_OFF}><span className="k">Inv</span><span className="num">{risk && risk.products[product] ? `${risk.products[product].inventory[bot!.primary_model]} / ±${risk.products[product].max_position}` : '—'}</span></span>
@@ -133,14 +163,14 @@ export function Terminal() {
         <span title="Every WARN, HALT and ERROR entry since the stream opened (the log keeps the latest 500)"><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
         <span className="spacer" />
         {bot && !bot.fee_table.verified && <span className="mini alertc" title={`Fee table: ${bot.fee_table.source ?? 'unknown source'}, retrieved ${bot.fee_table.retrieved ?? '—'}`}>fees unverified</span>}
-        <span className="muted mini">{bot ? `Paper bot · ${product} · no real orders` : 'Recorded market only · bot off'}</span>
+        <span className="muted mini">{bot ? PAPER.strip(product) : live ? 'Live market only · bot off' : 'Recorded market only · bot off'}</span>
         {kill?.engaged ? (
           <>
             <span className="mini neg" role="status">KILLED{kill.by ? ` by ${kill.by === 'max_loss' ? 'max loss' : 'user'}` : ''}{kill.since_us ? ` · ${utc(kill.since_us / 1000)}` : ''}</span>
-            <button onClick={() => setOverlay('resume')} title="Clear the kill (asks to confirm); quoting restarts at the back of the queue">Resume…</button>
+            <button onClick={() => setOverlay('resume')} title={PAPER.resumeTitle}>{PAPER.resumeLabel}</button>
           </>
         ) : (
-          <button className="kill" disabled={!bot || client?.conn !== 'open'} onClick={() => client?.kill()} title={bot ? 'Halt every product now: resting orders cancel with the cancel latency (Shift+Esc, no confirmation)' : BOT_OFF}>KILL <kbd>⇧Esc</kbd></button>
+          <button className="kill" disabled={!bot || client?.conn !== 'open'} onClick={() => client?.kill()} title={bot ? PAPER.killTitle(mode) : BOT_OFF}>{PAPER.killLabel} <kbd>⇧Esc</kbd></button>
         )}
       </section>
 
@@ -149,7 +179,7 @@ export function Terminal() {
       {view === 'lab' ? (
         <main className="lab"><div className="lbl">Lab · latency study</div><p className="muted">The latency study needs the paper execution engine and the Lab runner. Neither is built yet, so there is nothing to show.</p></main>
       ) : !ready ? (
-        <main className="center"><StatusPanel list={list} client={client} onRetry={reloadList} /></main>
+        <main className="center"><StatusPanel list={list} client={client} live={asked === 'live'} onRetry={() => (asked === 'live' ? setAttempt((a) => a + 1) : reloadList())} /></main>
       ) : (
         <>
           <main className="grid">
@@ -168,8 +198,8 @@ export function Terminal() {
                 {bot && (['bid', 'ask'] as const).map((sd) => { const q = quotes?.[sd]; return <div key={sd} className="oursc" title="Our order, quotes frame: remaining @ price, state when not live, q = visible size ahead (min–max across the 3 fill models)">{sd} {q ? `${q.remaining}@${group(q.price)}${q.state === 'live' ? '' : ` ${q.state}`} q ${queueText(q)}` : '—'}</div>; })}
               </div>
 <div className="ticket" aria-label="Paper order ticket">
-                <div className="lbl">Paper order</div>
-                <div className="empty-label">{TICKET}</div>
+                <div className="lbl">{PAPER.ticketTitle}</div>
+                <div className="empty-label">{PAPER.ticket}</div>
               </div>
             </section>
 
@@ -181,7 +211,7 @@ export function Terminal() {
                 </div>
                 <div className="legend"><span title="mid field of each book frame"><i>—</i> mid (book)</span><span title="computed exactly in the UI from the top bid and ask level of each book frame"><i>┄</i> microprice (top level)</span><span><i className="alertc">▒</i> feed gap</span>{bot ? <><span title="price of our resting orders, quotes frames"><i className="oursc">—</i> our quotes</span><span title={`${bot.primary_model} fills, fill frames`}><i className="oursc">▲▼</i> our fills</span></> : <span className="muted">bot off</span>}</div>
               </div>
-              <Chart series={m!.series} quotes={bs!.quoteSeries[product] ?? []} fills={bot ? bs!.fills.filter((f) => f.model === bot.primary_model && f.product === product) : []} gaps={m!.gaps} time={tUs != null ? tUs / 1000 : 0} start={ses?.started_us != null ? ses.started_us / 1000 : 0} windowMs={chartWin} />
+              <Chart series={m!.series} quotes={bs!.quoteSeries[product] ?? []} fills={bot ? bs!.fills.filter((f) => f.model === bot.primary_model && f.product === product) : []} gaps={m!.gaps} time={tUs != null ? tUs / 1000 : 0} start={ses?.started_us != null ? ses.started_us / 1000 : m!.series.length ? m!.series[0].t : 0} windowMs={chartWin} />
             </section>
 
             <aside className="rail" aria-label="PnL, inventory, markouts and desk metrics">
@@ -200,6 +230,11 @@ export function Terminal() {
             </aside>
           </main>
 
+          {live && (
+            <section className="tl-row live" aria-label="Live feed">
+              <div className="tl-ctl"><b className="modec live">{MODE_LABEL.live}</b><span className="mini muted">Coinbase public feed · {products.join(', ')} · paper bot, no real orders · play, speed and seek are replay-only</span></div>
+            </section>
+          )}
           {tp && (
             <section className="tl-row" aria-label="Replay timeline">
               <div className="tl-ctl"><PlayButton {...tp} /><SpeedSelect {...tp} /><Readout {...tp} /></div>
@@ -235,7 +270,9 @@ export function Terminal() {
                     {m!.log.slice(-50).reverse().map((l) => <LogRow key={l.id} l={l} />)}
                   </tbody>
                 </table>
-                <div className="mini foot">Session {ses?.id} · {int(ses?.records ?? 0)} records · recorder start (local clock) {ses?.started_us != null ? `${utcDate(ses.started_us / 1000)} ${utc(ses.started_us / 1000)} UTC` : '—'} · via mmlab serve, stream v1</div>
+                <div className="mini foot">{live
+                  ? <>Live session {ses?.id} · recording to sessions/ as it runs · via mmlab serve, stream v1.{hello?.minor ?? 0}</>
+                  : <>Session {ses?.id} · {int(ses?.records ?? 0)} records · recorder start (local clock) {ses?.started_us != null ? `${utcDate(ses.started_us / 1000)} ${utc(ses.started_us / 1000)} UTC` : '—'} · via mmlab serve, stream v1</>}</div>
               </div>
             </section>
           </div>
@@ -244,20 +281,20 @@ export function Terminal() {
 
       {overlay && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setOverlay(null); }}>
-          <div className="dlg" role="dialog" aria-modal="true" aria-label={overlay === 'keys' ? 'Hotkeys' : overlay === 'resume' ? 'Resume quoting' : 'Command palette'}>
-            <div className="pane-h"><span className="lbl">{overlay === 'keys' ? 'Hotkeys' : overlay === 'resume' ? 'Resume quoting' : 'Command palette'}</span><span className="spacer" /><button onClick={() => setOverlay(null)} aria-label="Close">×</button></div>
+          <div className="dlg" role="dialog" aria-modal="true" aria-label={overlay === 'keys' ? 'Hotkeys' : overlay === 'resume' ? 'Resume paper bot' : 'Command palette'}>
+            <div className="pane-h"><span className="lbl">{overlay === 'keys' ? 'Hotkeys' : overlay === 'resume' ? 'Resume paper bot' : 'Command palette'}</span><span className="spacer" /><button onClick={() => setOverlay(null)} aria-label="Close">×</button></div>
             {overlay === 'resume' ? (
               <div className="body">
-                <p style={{ marginTop: 0 }}>Clear the kill{kill?.reason ? ` (${kill.reason})` : ''}? Quoting restarts at the back of the queue. This is recorded as a control in the replay.</p>
-                <button onClick={() => { client?.resume(); setOverlay(null); }} autoFocus>Resume quoting</button> <button onClick={() => setOverlay(null)}>Cancel</button>
+                <p style={{ marginTop: 0 }}>{PAPER.resumeBody(mode, kill?.reason ?? null)}</p>
+                <button onClick={() => { client?.resume(); setOverlay(null); }} autoFocus>{PAPER.resumeConfirm}</button> <button onClick={() => setOverlay(null)}>Cancel</button>
               </div>
             ) : overlay === 'keys' ? (
               <div className="keys">
-                <kbd>Space</kbd><span>Play / pause replay</span><kbd>← →</kbd><span>Pause and step one recorded message</span>
+                <kbd>Space</kbd><span>Play / pause (replay only)</span><kbd>← →</kbd><span>Pause and step one recorded message (replay only)</span>
                 <kbd>PgUp PgDn</kbd><span>Timeline: jump 1% (Home / End: start / end)</span>
                 <kbd>Esc</kbd><span>Close panel</span><kbd>⌘K</kbd><span>Command palette</span><kbd>?</kbd><span>This sheet</span>
-                <kbd className="off">B S ⇧B ⇧S C ⇧C</kbd><span className="muted">Manual orders: ticket milestone (server: MM-API-005)</span>
-                <kbd className={bot ? '' : 'off'}>⇧Esc</kbd><span className={bot ? '' : 'muted'}>KILL: halt every product, no confirmation{bot ? '' : ' (bot off)'}</span>
+                <kbd className="off">B S ⇧B ⇧S C ⇧C</kbd><span className="muted">{PAPER.keysOrders}</span>
+                <kbd className={bot ? '' : 'off'}>⇧Esc</kbd><span className={bot ? '' : 'muted'}>{PAPER.keysKill}{bot ? '' : ' (bot off)'}</span>
               </div>
             ) : (
               <div className="body"><p className="muted" style={{ margin: 0 }}>Saved queries need the query layer (mmlab/api), which isn't built yet.</p></div>
@@ -269,7 +306,13 @@ export function Terminal() {
   );
 }
 
-function StatusPanel({ list, client, onRetry }: { list: ReturnType<typeof useSessionList>[0]; client: ReturnType<typeof useStream>['client']; onRetry: () => void }) {
+function StatusPanel({ list, client, live, onRetry }: { list: ReturnType<typeof useSessionList>[0]; client: ReturnType<typeof useStream>['client']; live: boolean; onRetry: () => void }) {
+  if (live) {
+    const e = client?.model.error;
+    if (e) return <div className="status"><div className="lbl neg">{e.code}</div><p>{e.message}</p><p className="mini">{e.fix}</p><button onClick={onRetry}>Reconnect</button></div>;
+    if (client?.conn === 'closed') return <div className="status"><div className="lbl neg">Live stream closed</div><p className="mini">{client.closeReason}</p><p className="mini">Is mmlab serve running? <code>python3 -m mmlab serve --sessions ~/proj1/sessions</code></p><button onClick={onRetry}>Reconnect</button></div>;
+    return <div className="status" aria-busy="true">Connecting to the live Coinbase feed through mmlab serve…</div>;
+  }
   if (list.kind === 'loading') return <div className="status">Looking for recorded sessions…</div>;
   if (list.kind === 'api-down') return (
     <div className="status">

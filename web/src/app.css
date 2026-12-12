@@ -143,3 +143,10 @@ table.kv th.prim, table.kv td.prim { font-weight: 600; }
 .tapes .tbody { overflow-x: auto; }
 .tapes td.msg { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
 table.kv.inner th:first-child, table.kv.inner td:first-child { width: 14%; }
+
+/* Source: LIVE vs REPLAY. Live uses the profit hue, replay stays neutral; both are text labels, never colour alone. */
+.seg.mode button.live[aria-pressed="true"] { color: var(--profit); }
+.modec { font: 600 11px "IBM Plex Mono", monospace; letter-spacing: .06em; }
+.modec.live { color: var(--profit); }
+.modec.replay { color: var(--text); }
+.tl-row.live { display: flex; align-items: center; }

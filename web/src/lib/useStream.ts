@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { StreamClient, type Session } from './stream';
+import { sourceKey, type Source } from './source';
 
 export type ListState =
   | { kind: 'loading' }
@@ -20,14 +21,15 @@ export function useSessionList(): [ListState, () => void] {
   return [s, load];
 }
 
-/** One stream per selected session; repaints at most 10 Hz however fast frames arrive. */
-export function useStream(sessionId: string | null): { client: StreamClient | null; version: number } {
+/** One stream per source (a recording or live); repaints at most 10 Hz however fast frames arrive. */
+export function useStream(source: Source | null, attempt = 0): { client: StreamClient | null; version: number } {
   const [client, setClient] = useState<StreamClient | null>(null);
   const [version, setVersion] = useState(0);
   const dirty = useRef(false);
+  const key = source ? sourceKey(source) : null;
   useEffect(() => {
-    if (!sessionId) { setClient(null); return; }
-    const c = new StreamClient(sessionId, 1, () => { dirty.current = true; });
+    if (!source) { setClient(null); return; }
+    const c = new StreamClient(source, 1, () => { dirty.current = true; });
     setClient(c);
     let lastBump = 0;
     const iv = setInterval(() => {
@@ -36,6 +38,7 @@ export function useStream(sessionId: string | null): { client: StreamClient | nu
       if (dirty.current || (c.model.seekingTo != null && now - lastBump > 500)) { dirty.current = false; lastBump = now; setVersion((v) => v + 1); }
     }, 100);
     return () => { clearInterval(iv); c.close(); };
-  }, [sessionId]);
+    // One connection per source identity and reconnect attempt (the source object itself is rebuilt each render).
+  }, [key, attempt]);
   return { client, version };
 }
