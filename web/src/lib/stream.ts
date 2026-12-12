@@ -1,6 +1,7 @@
-// Client for the backend stream (docs/designs/market-making-lab-v2.md, "Backend → UI stream format v1").
+// Client for the backend stream (docs/designs/market-making-lab-v2.md, "Backend → UI stream format v1" and v1.1).
 // Everything shown comes from these frames; the browser keeps no book of its own.
 
+import { BOT_TYPES, BotState, type BotFrame, type BotHello } from './bot';
 import { microprice } from './decimal';
 
 export type Session = {
@@ -9,7 +10,7 @@ export type Session = {
   records: number | null; gaps: number | null;
 };
 export type Level = [price: string, size: string];
-export type Hello = { v: 1; type: 'hello'; mode: 'replay' | 'live'; session: Session; products: string[]; speed: number; book_depth: number; conflation_ms: number };
+export type Hello = { v: 1; type: 'hello'; mode: 'replay' | 'live'; session: Session; products: string[]; speed: number; book_depth: number; conflation_ms: number; minor?: number; bot?: BotHello | null };
 export type BookFrame = {
   v: 1; type: 'book'; product: string; release_pos: number; ts_exch_us: number | null;
   bids: Level[]; asks: Level[]; best_bid: string | null; best_ask: string | null; mid: string | null; spread: string | null; valid: boolean;
@@ -20,10 +21,11 @@ export type Feed = 'replay' | 'live' | 'connecting' | 'gap' | 'stale' | 'ended';
 export type StatusFrame = { v: 1; type: 'status'; feed: Feed; ts_exch_us: number | null; release_pos: number; latency_ms: number | null; playing: boolean; speed: number; progress: number | null };
 export type GapFrame = { v: 1; type: 'gap'; release_pos: number; ts_exch_us: number | null; reason: string };
 export type ErrorFrame = { v: 1; type: 'error'; code: string; message: string; fix: string };
-export type Frame = Hello | BookFrame | TradesFrame | StatusFrame | GapFrame | ErrorFrame;
+export type CoreFrame = Hello | BookFrame | TradesFrame | StatusFrame | GapFrame | ErrorFrame;
+export type Frame = CoreFrame | BotFrame;
 
-export type LogLevel = 'INFO' | 'WARN' | 'ERROR';
-export type LogEntry = { pos: number | null; level: LogLevel; msg: string; tUs: number | null };
+export type LogLevel = 'INFO' | 'WARN' | 'HALT' | 'ERROR';
+export type LogEntry = { pos: number | null; level: LogLevel; msg: string; tUs: number | null; code?: string };
 export type Trade = StreamTrade & { pos: number };
 /** One chart point per valid two-sided book frame; `brk` marks a hole (gap or forward seek): never draw across it. */
 export type SeriesPoint = { t: number; pos: number; mid: number; micro: number; midS: string; microS: string } | { t: number; pos: number; brk: true };
@@ -52,14 +54,16 @@ export class StreamModel {
   gaps: GapWindow[] = [];
   series: SeriesPoint[] = [];
   error: ErrorFrame | null = null;
+  /** v1.1 bot state; `hello.bot` is null when the session runs without the bot. */
+  bot = new BotState();
   /** Release position of the seek in flight; cleared by the next book frame. */
   seekingTo: number | null = null;
   /** Latest release position and exchange time seen in any frame. */
   pos = -1;
   tUs: number | null = null;
 
-  private note(level: LogLevel, msg: string, tUs: number | null, pos: number | null) {
-    this.log.push({ level, msg, tUs, pos });
+  private note(level: LogLevel, msg: string, tUs: number | null, pos: number | null, code?: string) {
+    this.log.push({ level, msg, tUs, pos, code });
     if (this.log.length > KEEP_LOG) this.log.splice(0, this.log.length - KEEP_LOG);
   }
 
@@ -74,51 +78,62 @@ export class StreamModel {
       if (f.release_pos >= this.seekingTo) return;
       if (f.type === 'status') this.seekingTo = null; // the server answers a seek with books, then a status
     }
-    switch (f.type) {
-      case 'hello':
-        this.hello = f;
-        this.note('INFO', `Replaying ${f.session.id} at ${f.speed}× · ${f.book_depth} levels per side · books conflated to ${f.conflation_ms} ms`, null, null);
+    if (BOT_TYPES.has(f.type)) {
+      const b = f as BotFrame;
+      this.at(b.release_pos, 'ts_exch_us' in b ? b.ts_exch_us : null);
+      this.bot.apply(b);
+      if (b.type === 'alert') this.note(b.level === 'info' ? 'INFO' : b.level === 'warn' ? 'WARN' : 'HALT', `${b.code}${b.product ? ` ${b.product}` : ''}: ${b.message}`, b.ts_exch_us, b.release_pos, b.code);
+      return;
+    }
+    const c = f as CoreFrame;
+    switch (c.type) {
+      case 'hello': {
+        const h = c;
+        this.hello = h;
+        this.note('INFO', `Replaying ${h.session.id} at ${h.speed}× · ${h.book_depth} levels per side · books conflated to ${h.conflation_ms} ms`, null, null);
+        if (h.bot) this.note(h.bot.fee_table.verified ? 'INFO' : 'WARN', `Paper bot on ${h.bot.products.join(', ')}: ${h.bot.models.length} fill models (primary ${h.bot.primary_model}), order/cancel latency ${h.bot.latency_ms.order}/${h.bot.latency_ms.cancel} ms${h.bot.fee_table.verified ? '' : ' · fees unverified'}`, null, null);
         return;
+      }
       case 'book': {
         const wasValid = this.book?.valid ?? null;
-        this.book = f;
+        this.book = c;
         this.seekingTo = null;
-        this.at(f.release_pos, f.ts_exch_us);
-        if (wasValid === false && f.valid) this.note('INFO', 'Book valid again (new snapshot)', f.ts_exch_us, f.release_pos);
-        if (f.valid && f.ts_exch_us != null) {
+        this.at(c.release_pos, c.ts_exch_us);
+        if (wasValid === false && c.valid) this.note('INFO', 'Book valid again (new snapshot)', c.ts_exch_us, c.release_pos);
+        if (c.valid && c.ts_exch_us != null) {
           const open = this.gaps.find((g) => g.t1 == null);
-          if (open) open.t1 = f.ts_exch_us / 1000;
-          const bb = f.bids[0], ba = f.asks[0];
-          if (bb && ba && f.mid != null) {
+          if (open) open.t1 = c.ts_exch_us / 1000;
+          const bb = c.bids[0], ba = c.asks[0];
+          if (bb && ba && c.mid != null) {
             const microS = microprice(bb[0], bb[1], ba[0], ba[1], 3)!;
-            this.pushPoint({ t: f.ts_exch_us / 1000, pos: f.release_pos, mid: parseFloat(f.mid), micro: parseFloat(microS), midS: f.mid, microS });
+            this.pushPoint({ t: c.ts_exch_us / 1000, pos: c.release_pos, mid: parseFloat(c.mid), micro: parseFloat(microS), midS: c.mid, microS });
           }
         }
         return;
       }
       case 'trades':
-        this.at(f.release_pos, f.ts_exch_us);
-        for (const t of f.trades) this.trades.push({ ...t, pos: f.release_pos });
+        this.at(c.release_pos, c.ts_exch_us);
+        for (const t of c.trades) this.trades.push({ ...t, pos: c.release_pos });
         if (this.trades.length > KEEP_TRADES) this.trades.splice(0, this.trades.length - KEEP_TRADES);
         return;
       case 'status': {
         const prev = this.status?.feed;
-        this.status = f;
-        this.at(f.release_pos, f.ts_exch_us);
-        if (prev !== f.feed && f.feed !== 'replay' && f.feed !== 'live' && f.feed !== 'gap') {
-          this.note(f.feed === 'stale' ? 'WARN' : 'INFO', f.feed === 'ended' ? 'End of recording' : `Feed ${f.feed}`, f.ts_exch_us, f.release_pos);
+        this.status = c;
+        this.at(c.release_pos, c.ts_exch_us);
+        if (prev !== c.feed && c.feed !== 'replay' && c.feed !== 'live' && c.feed !== 'gap') {
+          this.note(c.feed === 'stale' ? 'WARN' : 'INFO', c.feed === 'ended' ? 'End of recording' : `Feed ${c.feed}`, c.ts_exch_us, c.release_pos);
         }
         return;
       }
       case 'gap':
-        this.at(f.release_pos, f.ts_exch_us);
-        this.gaps.push({ pos: f.release_pos, t0: f.ts_exch_us == null ? null : f.ts_exch_us / 1000, t1: null, reason: f.reason });
-        if (this.series.length) this.pushPoint({ t: this.series[this.series.length - 1].t, pos: f.release_pos, brk: true });
-        this.note('WARN', `${f.reason} — book invalid until the next snapshot`, f.ts_exch_us, f.release_pos);
+        this.at(c.release_pos, c.ts_exch_us);
+        this.gaps.push({ pos: c.release_pos, t0: c.ts_exch_us == null ? null : c.ts_exch_us / 1000, t1: null, reason: c.reason });
+        if (this.series.length) this.pushPoint({ t: this.series[this.series.length - 1].t, pos: c.release_pos, brk: true });
+        this.note('WARN', `${c.reason} — book invalid until the next snapshot`, c.ts_exch_us, c.release_pos);
         return;
       case 'error':
-        this.error = f;
-        this.note('ERROR', `${f.code}: ${f.message} — ${f.fix}`, this.tUs, null);
+        this.error = c;
+        this.note('ERROR', `${c.code}: ${c.message} — ${c.fix}`, this.tUs, null);
         return;
     }
   }
@@ -137,6 +152,7 @@ export class StreamModel {
     const keep = <T extends { pos: number }>(a: T[]) => a.filter((x) => x.pos < target);
     const forward = target > this.pos + 1;
     this.trades = keep(this.trades);
+    this.bot.seek(target, forward);
     this.series = keep(this.series);
     this.gaps = keep(this.gaps);
     this.log = this.log.filter((l) => l.pos == null || l.pos < target);
@@ -178,6 +194,10 @@ export class StreamClient {
   play() { this.send({ action: 'play' }); }
   pause() { this.send({ action: 'pause' }); }
   speed(value: number) { this.send({ action: 'speed', value }); }
+  /** v1.1: halt every product; resting orders cancel with the cancel latency (and can still fill meanwhile). */
+  kill() { this.send({ action: 'kill' }); }
+  /** v1.1: clear the kill; quoting restarts at the back of the queue. The server requires confirm: true. */
+  resume() { this.send({ action: 'resume', confirm: true }); }
   seek(target: number) {
     const t = Math.max(0, Math.round(target));
     if (this.model.seekingTo != null) { this.pendingSeek = t; return; }

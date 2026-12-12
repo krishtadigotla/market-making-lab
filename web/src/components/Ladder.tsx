@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ladderRows } from '../lib/ladder';
+import type { QuotesFrame } from '../lib/bot';
+import { ladderRows, queueText } from '../lib/ladder';
 import { bookState, type BookFrame } from '../lib/stream';
 
 const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const OUT = 'Past the deepest level the stream sends (top levels per side only): unknown, not empty';
+const ourTitle = (side: string, q: import('../lib/bot').QuoteSide) => `Our paper ${side} (quotes frame): ${q.remaining} of ${q.size} @ ${q.price}, ${q.state}; visible size ahead ${queueText(q)} across the 3 fill models`;
 const EDGE = 'Deepest bucket the stream reaches: it may hold more size past the streamed levels';
 
 export const LADDER_LABEL = {
@@ -12,7 +14,7 @@ export const LADDER_LABEL = {
 } as const;
 
 /** Recorded book from the stream's `book` frames, grouped into price buckets. No order entry: there is no execution engine yet. */
-export function Ladder({ book, agg, seeking }: { book: BookFrame | null; agg: string; seeking: boolean }) {
+export function Ladder({ book, agg, seeking, quotes }: { book: BookFrame | null; agg: string; seeking: boolean; quotes: QuotesFrame | null }) {
   const el = useRef<HTMLDivElement>(null);
   const [n, setN] = useState(20);
   const center = useRef<bigint | null>(null);
@@ -27,7 +29,7 @@ export function Ladder({ book, agg, seeking }: { book: BookFrame | null; agg: st
 
   const state = bookState(book, seeking);
   const show = book && book.valid && (book.bids.length || book.asks.length);
-  const lr = show ? ladderRows(book, agg, n, center.current) : { rows: [], center: null, aggOk: true };
+  const lr = show ? ladderRows(book, agg, n, center.current, quotes) : { rows: [], center: null, aggOk: true };
   center.current = lr.center;
   // With rows on screen the state shows in the pane header, so the rows never shift; with none, here.
   const label = !lr.aggOk ? `$${agg} is finer than this product's price tick` : lr.rows.length ? '' : LADDER_LABEL[state];
@@ -51,12 +53,12 @@ export function Ladder({ book, agg, seeking }: { book: BookFrame | null; agg: st
       {label && <div className="empty" role="status">{label}</div>}
       {lr.rows.map((r) => (
         <div key={r.key} role="row" className={'lrow' + (r.topBid ? ' bb' : '') + (r.topAsk ? ' ba' : '')}>
-          <div role="gridcell" className={'bs' + (r.bidOut ? ' out' : '')} data-k={'b' + r.key} data-q={r.bid ?? ''} data-side="b" title={r.bidOut ? OUT : r.bidEdge ? EDGE : undefined}>
+          <div role="gridcell" className={'bs' + (r.bidOut ? ' out' : '') + (r.ourBid ? ' ours' : '')} data-k={'b' + r.key} data-q={r.bid ?? ''} data-side="b" title={r.ourBid ? ourTitle('bid', r.ourBid) : r.bidOut ? OUT : r.bidEdge ? EDGE : undefined}>
             {r.bid != null && <b className="bar" style={{ width: `${(r.cumB / maxCum) * 100}%` }} />}
             <span>{r.bidOut ? '·' : r.bid ?? ''}{r.bidEdge ? '+' : ''}</span>
           </div>
           <div role="gridcell" className="px">{r.price}</div>
-          <div role="gridcell" className={'as' + (r.askOut ? ' out' : '')} data-k={'a' + r.key} data-q={r.ask ?? ''} data-side="a" title={r.askOut ? OUT : r.askEdge ? EDGE : undefined}>
+          <div role="gridcell" className={'as' + (r.askOut ? ' out' : '') + (r.ourAsk ? ' ours' : '')} data-k={'a' + r.key} data-q={r.ask ?? ''} data-side="a" title={r.ourAsk ? ourTitle('ask', r.ourAsk) : r.askOut ? OUT : r.askEdge ? EDGE : undefined}>
             {r.ask != null && <b className="bar" style={{ width: `${(r.cumA / maxCum) * 100}%` }} />}
             <span>{r.askOut ? '·' : r.ask ?? ''}{r.askEdge ? '+' : ''}</span>
           </div>

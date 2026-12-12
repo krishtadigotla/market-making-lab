@@ -125,3 +125,12 @@ describe('ladderRows', () => {
     expect(ladderRows(book(1, [['100', '1']], [['101', '1']]), '0.01', 5, null).aggOk).toBe(false);
   });
 });
+
+describe('ladder centring', () => {
+  it('keeps both touches on screen when the spread is wider than half the ladder', () => {
+    const b = book(1, [['1451.92', '1'], ['1451.91', '1']], [['1452.10', '1'], ['1452.11', '1']]);
+    const { rows } = ladderRows(b, '0.01', 22, null); // spread is 18 ticks
+    expect(rows.some((r) => r.topBid)).toBe(true);
+    expect(rows.some((r) => r.topAsk)).toBe(true);
+  });
+});
