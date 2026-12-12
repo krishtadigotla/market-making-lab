@@ -131,7 +131,7 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 
 **Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
 
-### Feasibility spike (build step 2): method; results pending the 2-hour recording
+### Feasibility spike (build step 2): method, results and the headline decision
 `python3 -m mmlab spike <session>` (`mmlab/study/spike.py`) is a deliberately crude, pessimistic paper market maker on real tape. It is not the execution sim.
 - **Quoting:** one lot at the best bid and the best ask. A replacement goes live at decision time + latency (exchange time); until then the stale quote rests.
 - **Fill rule:** fill only on trade-through (a trade printing strictly beyond our price). This is the pessimistic queue bound.
@@ -151,10 +151,19 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 
 - **Reading:** under the pessimistic fill-on-trade-through bound, **edge per fill is flat in latency and uniformly negative** (≈ −0.9 bps; the CIs overlap at every point). What latency changes is **fill count**: it falls by 44% from 50 ms to 1 s. The 2-minute smoke trend ("worse with latency") did not hold up.
 - **Caveat:** fill-on-trade-through is adversely selected by construction, since we fill only when the price runs through us. The probabilistic queue model will fill at-price trades too, so its edge can differ. This bounds the pessimistic end only.
-- **Plan rule triggered** ("flat or uniformly negative"). **Proposed decision, pending the owner:**
-  - Make the headline **breakeven maker fee vs latency**: BTC needs a ≈ 0.9 bps maker *rebate* even at 50 ms, so no retail tier (0.50% maker, unverified) can make it pay.
-  - Run the PnL study on ETH-USD or SOL-USD (wider spread relative to tick), with BTC kept as the contrast.
-  - Re-run the spike once the three queue models exist.
+- **Plan rule triggered** ("flat or uniformly negative").
+
+**DECISION (owner, approved 2026-12-12 UTC): headline product and study.**
+- **Headline:** "breakeven maker fee vs latency".
+- **Headline product:** ETH-USD.
+- **Contrast:** BTC-USD, the one-tick market where no retail tier can pay.
+- **Secondary check:** SOL-USD.
+- **Data:** 2-hour ETH-USD and SOL-USD recordings started together at 04:33 UTC, one connection per symbol, with `caffeinate`, then measured with `mmlab measure`.
+- **Spike re-run:** once the three queue models exist, the spike is re-run as the execution sim's pessimistic model.
+- **What follows from it:**
+  - The Terminal's default symbol, and the product the bot quotes, is ETH-USD (supersedes "BTC-USD" in First screen 1B and the watch-only state).
+  - BTC-USD and SOL-USD are quoted by the sim for the study.
+  - The Terminal shows them watch-only until their slice.
 
 **ETH-USD / SOL-USD first look** (5-minute recordings `20261212T005115Z-eth-usd` and `-sol-usd`, recorded at the same time; 0 gaps; same pessimistic spike):
 
@@ -298,7 +307,7 @@ Meaning never relies on colour alone: signs and side labels carry it too, which 
 - **Terminal:** the Live panels below, with a LIVE/REPLAY source switch and a scrubber in REPLAY. **Me vs Bot** is a REPLAY mode, not a tab.
 - **Lab:** Latency study, Headlines study and calibration results.
 - **⌘K palette:** saved Queries first, then Ask (when it ships).
-**First screen and hosting (design review 1B, approved 2026-12-11):** this is a working paper-trading product, not a demo. It opens on the **Terminal in LIVE**, with the bot quoting and paper-filling BTC-USD against the real Coinbase book. The hosted copy runs live on a small always-on server using the public Coinbase feed (no key; a few $/month). If the feed is unreachable, it falls back to the latest recording with the **REPLAY** badge, never labelled LIVE. This supersedes "the hosted demo must work with no live feed": the replay fallback keeps that guarantee. Lab holds the latency study as a product feature.
+**First screen and hosting (design review 1B, approved 2026-12-11):** this is a working paper-trading product, not a demo. It opens on the **Terminal in LIVE**, with the bot quoting and paper-filling ETH-USD (headline decision, 2026-12-12) against the real Coinbase book. The hosted copy runs live on a small always-on server using the public Coinbase feed (no key; a few $/month). If the feed is unreachable, it falls back to the latest recording with the **REPLAY** badge, never labelled LIVE. This supersedes "the hosted demo must work with no live feed": the replay fallback keeps that guarantee. Lab holds the latency study as a product feature.
 Tab names used elsewhere in this doc (Live, Replay, Latency Lab, Headlines, Me vs Bot, Risk, Queries) now refer to these locations.
 
 **Terminal layout (design review 1C, approved 2026-12-11):** chart-anchored grid, desktop minimum 1440 px wide with a 1280 px fallback.
@@ -360,7 +369,7 @@ States to design: connecting, live, feed gap / resnapshot, market closed (SPY), 
 | No recording yet / replay loading | Replay picker: "No recordings — run `mmlab record`"; loading shows a progress bar plus the session name |
 | Lab not computed | "Run `mmlab lab` to compute the latency study (~N min)" plus the last result's date if any |
 | Calibration inconclusive / failing | Amber / red badge on every PnL band, linking to the calibration result |
-| Watch-only symbol (ETH/SOL before their slice; design review 2B) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes BTC"; PnL and markout panels say "bot not quoting this symbol" |
+| Watch-only symbol (ETH/SOL before their slice; design review 2B) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes ETH"; PnL and markout panels say "bot not quoting this symbol" |
 | Market closed (SPY, Headlines slice) | SPY row greyed with "market closed — next open <time>" |
 
 ### Scope: core vs next slices
