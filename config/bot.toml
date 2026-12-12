@@ -1,0 +1,30 @@
+# Default bot parameters per product. Sizes are in the product's base currency (decimal strings,
+# exact), money in USD. Chosen from the recordings (see plan, "Execution sim"):
+#   ETH-USD ~ $1,451, touch median 2.3 ETH, median trade 0.018 ETH  -> 0.05 ETH quote (~2% of touch)
+#   SOL-USD ~ $57, touch median 148 SOL, median trade 0.50 SOL       -> 1 SOL quote
+#   BTC-USD ~ $46,400, touch median 0.06 BTC                          -> 0.001 BTC quote
+# Every run records the parameters it used.
+
+[defaults]
+order_latency_ms = 100
+cancel_latency_ms = 100
+max_loss_usd = "50"
+risk_tier = "top"               # fee tier max-loss is measured at; retail maker (50 bps) >> ETH spread (0.9 bps), so retail would kill on fees alone
+skew_bps_per_unit = "0"         # quote shift per unit of base inventory, bps of fair value; 0 = set per product
+min_half_spread_bps = "0"       # 0 = join the touch
+settle_s = 2                    # after a feed gap: snapshot, then this many seconds before quoting
+
+[ETH-USD]
+quote_size = "0.05"
+max_position = "0.5"
+skew_bps_per_unit = "1"         # at the 0.5 ETH limit, quotes lean 0.5 bps
+
+[SOL-USD]
+quote_size = "1"
+max_position = "10"
+skew_bps_per_unit = "0.1"
+
+[BTC-USD]
+quote_size = "0.001"
+max_position = "0.01"
+skew_bps_per_unit = "50"

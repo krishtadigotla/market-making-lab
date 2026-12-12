@@ -91,7 +91,6 @@ async def record(
     connect: Callable = default_connect,
     url: str = WS_URL,
     clock_ns: Callable[[], int] = time.time_ns,
-    monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable = asyncio.sleep,
     stop: asyncio.Event | None = None,
     max_retries: int = 8,
@@ -99,7 +98,15 @@ async def record(
     queue_max: int = 10_000,
     flush_every_s: float = 5.0,
     fee_table: dict | None = None,
+    on_record: Callable[[dict], None] | None = None,
+    hooks: dict | None = None,
 ) -> RecordResult:
+    """Record the public feed to ``out_dir/<session_id>``.
+
+    ``on_record`` (live mode) receives every record, with its ``pos``, in write order, after it is
+    queued for disk. ``hooks`` is filled with ``hooks["marker"]``: an async function that writes a
+    marker record (e.g. ``{"marker": "control", "action": "kill"}``) into the same ordered stream,
+    so a replay of the session reproduces it at the same release position."""
     stop = stop or asyncio.Event()
     started_ns = clock_ns()
     sid = session_id or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started_ns / 1e9)) + "-" + "-".join(products).lower()
@@ -124,7 +131,10 @@ async def record(
     gaps: list[dict] = []
     stats = {"connections": 0, "gaps": 0, "disconnects": 0, "backpressure_waits": 0}
 
+    next_pos = 0
+
     async def put(rec: dict) -> None:
+        nonlocal next_pos
         if disk.error:
             raise disk.error
         try:
@@ -132,13 +142,28 @@ async def record(
         except queue.Full:
             stats["backpressure_waits"] += 1
             await asyncio.to_thread(disk.q.put, rec)
+        pos = next_pos  # the single disk writer assigns positions in queue order
+        next_pos += 1
+        if on_record is not None:
+            on_record({"pos": pos, **rec})
+
+    if hooks is not None:
+        async def marker(fields: dict) -> None:
+            await put({"conn": max(conn, 0), "recv_ns": clock_ns(), **fields})
+        hooks["marker"] = marker
 
     def note_gap(entry: dict) -> None:
         stats["gaps"] += 1
         if len(gaps) < MAX_GAPS_IN_META:
             gaps.append(entry)
 
-    deadline = monotonic() + duration_s
+    # The deadline is wall-clock time (the injected clock_ns), not time.monotonic(): on macOS
+    # monotonic time stops while the machine sleeps, which once stretched a 2 h recording
+    # by the length of a sleep.
+    def now_s() -> float:
+        return clock_ns() / 1e9
+
+    deadline = now_s() + duration_s
     conn = -1
     failures = 0
     status = "complete"
@@ -158,7 +183,7 @@ async def record(
         raise TimeoutError
 
     try:
-        while not stop.is_set() and monotonic() < deadline:
+        while not stop.is_set() and now_s() < deadline:
             conn += 1
             reason = None
             try:
@@ -169,15 +194,19 @@ async def record(
                         await ws.send(frame)  # outbound frames are never recorded
                     last_seq = None
                     while True:
-                        remaining = deadline - monotonic()
+                        remaining = deadline - now_s()
                         if remaining <= 0 or stop.is_set():
                             break
+                        waited_from = now_s()
                         try:
                             raw = await recv_or_stop(ws, min(remaining, idle_timeout_s))
                         except TimeoutError:
-                            if deadline - monotonic() <= 0:
+                            if deadline - now_s() <= 0:
                                 break
-                            reason = f"idle {idle_timeout_s:g}s"
+                            waited = now_s() - waited_from
+                            # far more wall time than the timeout: the host slept or froze
+                            reason = (f"host sleep or stall: {waited:.0f}s wall time without data"
+                                      if waited > 3 * idle_timeout_s else f"idle {idle_timeout_s:g}s")
                             break
                         if raw is None:
                             break
@@ -214,7 +243,7 @@ async def record(
             if failures > max_retries:
                 status = "failed"
                 break
-            if not stop.is_set() and monotonic() < deadline:
+            if not stop.is_set() and now_s() < deadline:
                 await sleep(backoff_s(failures))
         if stop.is_set() and status != "failed":
             status = "interrupted"

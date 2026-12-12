@@ -76,7 +76,15 @@ class FeedGap:
     reason: str
 
 
-Event = Union[BookSnapshot, BookUpdate, Trades, Heartbeat, FeedGap]
+@dataclass(frozen=True)
+class Control:
+    """A recorded user control (live mode: kill / resume), replayed at the same release position."""
+    pos: int
+    recv_ns: int
+    action: str
+
+
+Event = Union[BookSnapshot, BookUpdate, Trades, Heartbeat, FeedGap, Control]
 
 _SIDE = {"bid": "bid", "offer": "ask", "ask": "ask"}
 _AGGRESSOR = {"BUY": "sell", "SELL": "buy"}  # maker side -> aggressor
@@ -119,17 +127,24 @@ def events_from_message(pos: int, recv_ns: int, msg: dict) -> Iterator[Event]:
                 yield Trades(pos, recv_ns, product, max(t.ts_exch_ns for t in trades), tuple(trades))
 
 
+def events_from_record(rec: dict) -> Iterator[Event]:
+    """Events of one session record (live and replay share this, so they release the same events)."""
+    pos = rec["pos"]
+    if "marker" in rec:
+        m = rec["marker"]
+        if m == "gap":
+            yield FeedGap(pos, rec["recv_ns"], f"sequence gap: expected {rec['expected']}, got {rec['got']}")
+        elif m == "disconnect":
+            yield FeedGap(pos, rec["recv_ns"], f"disconnect: {rec.get('reason', '')}")
+        elif m == "connect" and rec["conn"] > 0:
+            yield FeedGap(pos, rec["recv_ns"], "reconnect: waiting for snapshot")
+        elif m == "control":
+            yield Control(pos, rec["recv_ns"], rec["action"])
+        return
+    yield from events_from_message(pos, rec["recv_ns"], json.loads(rec["raw"]))
+
+
 def replay_events(session: str | Path, start_pos: int = 0) -> Iterator[Event]:
     """All events of a recorded session in release order, starting at record ``start_pos``."""
     for rec in iter_records(session, start_pos):
-        pos = rec["pos"]
-        if "marker" in rec:
-            m = rec["marker"]
-            if m == "gap":
-                yield FeedGap(pos, rec["recv_ns"], f"sequence gap: expected {rec['expected']}, got {rec['got']}")
-            elif m == "disconnect":
-                yield FeedGap(pos, rec["recv_ns"], f"disconnect: {rec.get('reason', '')}")
-            elif m == "connect" and rec["conn"] > 0:
-                yield FeedGap(pos, rec["recv_ns"], "reconnect: waiting for snapshot")
-            continue
-        yield from events_from_message(pos, rec["recv_ns"], json.loads(rec["raw"]))
+        yield from events_from_record(rec)

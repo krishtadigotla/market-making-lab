@@ -224,8 +224,8 @@ def test_unknown_session_gets_error_frame(client):
         assert f["type"] == "error" and f["code"] == "MM-API-001"
 
 
-def test_live_mode_is_reported_not_faked(client):
-    with client.websocket_connect("/api/stream?mode=live") as ws:
+def test_live_mode_refuses_an_unknown_product(client):
+    with client.websocket_connect("/api/stream?mode=live&product=DOGE-USD") as ws:
         assert ws.receive_json()["code"] == "MM-API-002"
 
 
@@ -265,3 +265,35 @@ def test_stale_index_is_ignored(tmp_path):
     idx["records"] = 1
     p.write_text(json.dumps(idx))
     assert checkpoints.load_index(sess) is None
+
+
+def test_long_recorded_pause_is_not_replayed_in_real_time(tmp_path):
+    """A host sleep left a 19-minute hole in a real recording; replay must not freeze on it.
+    Splice: the real fixture with its receive times shifted by 10 minutes after record 1500."""
+    import io
+    import json as _json
+    import shutil
+    import time as _time
+
+    import zstandard
+
+    from mmlab.feed.session import MESSAGES
+
+    sess = tmp_path / "paused"
+    shutil.copytree(FIX, sess)
+    lines = []
+    for r in iter_records(FIX):
+        if r["pos"] > 1500:
+            r["recv_ns"] += 600 * 1_000_000_000
+        lines.append(_json.dumps(r) + "\n")
+    (sess / MESSAGES).write_bytes(zstandard.ZstdCompressor().compress("".join(lines).encode()))
+    client = TestClient(create_app(tmp_path))
+    with client.websocket_connect("/api/stream?session=paused&speed=8") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "control", "action": "seek", "release_pos": 1490})
+        t0 = _time.monotonic()
+        while True:
+            f = ws.receive_json()
+            if f["type"] in ("book", "trades") and f["release_pos"] > 1520:
+                break
+    assert _time.monotonic() - t0 < 10  # without collapsing, the 10-minute pause takes 75 s at 8x
