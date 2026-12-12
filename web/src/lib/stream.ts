@@ -32,6 +32,13 @@ export type Trade = StreamTrade & { pos: number };
 export type SeriesPoint = { t: number; pos: number; mid: number; micro: number; midS: string; microS: string } | { t: number; pos: number; brk: true };
 export type GapWindow = { pos: number; t0: number | null; t1: number | null; reason: string };
 
+/**
+ * A seek's answer is a book at release position target − 1 (mmlab serve rebuilds "just before target"). It can
+ * sit a few records lower when the last records before the target are markers (connect, gap, end), so a forward
+ * seek accepts frames from this many records below target − 1.
+ */
+const SEEK_ANSWER_SLACK = 64;
+
 export type BookState = 'none' | 'seeking' | 'invalid' | 'empty' | 'no-bids' | 'no-asks' | 'two-sided';
 
 /** What the ladder can honestly show for the latest frame. A valid book may have one side, or none. */
@@ -68,6 +75,8 @@ export class StreamModel {
   private logSeq = 0;
   /** Wall-clock time the seek in flight was sent (ms), to show how long it has run. */
   seekSentAt: number | null = null;
+  /** Whether the seek in flight jumps forward (frames in flight then sit below the target). */
+  private seekForward = false;
 
   private note(level: LogLevel, msg: string, tUs: number | null, pos: number | null, code?: string) {
     this.log.push({ id: ++this.logSeq, level, msg, tUs, pos, code });
@@ -86,8 +95,11 @@ export class StreamModel {
 
   apply(f: Frame): void {
     if (this.seekingTo != null && 'release_pos' in f) {
-      // Frames already in flight when the seek was sent describe the old position: drop them.
+      // Frames already in flight when the seek was sent describe the old position: drop them. The server's
+      // answer starts with one book per product at target − 1, so after a backward seek anything at or past
+      // the target is stale, and after a forward seek anything short of the target's neighbourhood is too.
       if (f.release_pos >= this.seekingTo) return;
+      if (this.seekForward && f.release_pos < this.seekingTo - 1 - SEEK_ANSWER_SLACK) return;
       if (f.type === 'status') { this.seekingTo = null; this.seekSentAt = null; } // the server answers a seek with books, then a status
     }
     if (BOT_TYPES.has(f.type)) {
@@ -182,6 +194,7 @@ export class StreamModel {
     this.tUs = forward ? this.tUs : last ? last.t * 1000 : null;
     this.seekingTo = target;
     this.seekSentAt = Date.now();
+    this.seekForward = forward;
   }
 }
 
