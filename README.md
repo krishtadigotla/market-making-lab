@@ -4,21 +4,24 @@ A paper market maker on real Coinbase order-book data, plus the synthetic simula
 
 ## Research note (v2): what maker fee does it take to break even, and does latency change it?
 
-> ETH-USD and SOL-USD were recorded for 2 hours each on 2026-12-12 with no gaps, and BTC-USD for 2.6 hours on 2026-12-11. Fees are Coinbase Advanced's **published** US spot schedule, read 2026-12-12 (`config/fees.toml`). The tables come from `python3 -m mmlab lab` and `calibrate` on the sessions under Data.
+> ETH-USD and SOL-USD were recorded for 2 hours each on 2026-12-12 with no gaps, and BTC-USD for 2.6 hours on 2026-12-11. Fees are Coinbase Advanced's **published** US spot schedule, read 2026-12-12 (`config/fees.toml`). Every number below comes from the committed outputs in [`results/v2/`](results/v2/) (`mmlab lab`, `calibrate` and `measure` with `--json` on the sessions under Data), and `tests/test_readme_numbers.py` checks the tables against them.
 
 **Answer in one line:** a passive one-lot market maker at the touch needs a **maker rebate** to break even: about **0.3 bps on ETH-USD** and **0.8 bps on BTC-USD**. That holds at every latency from 50 ms to 1 s, and in all three queue models. **No published Coinbase tier pays a rebate:** the best, VIP 8, charges 0.00%. So the strategy loses money at every real tier, and at the owner's actual tier (Intro, 0.50%) it loses about 50 bps of notional per fill. SOL-USD is inconclusive: its queue-model band straddles zero.
 
-<!-- Screenshots go in docs/img/. Add the PNGs, then uncomment:
-![Terminal replaying the ETH-USD session: book, paper bot quotes and the three-model PnL band](docs/img/terminal-replay.png)
-![Lab: breakeven maker fee vs latency per queue model, with the published fee tiers marked](docs/img/lab-breakeven.png)
--->
+![REPLAY: the 2-hour ETH-USD recording 20261212T043347Z, paused at 04:45:54 UTC, with the paper bot's quotes, fills and PnL panels](docs/img/terminal-replay.png)
+
+*REPLAY: the 2-hour ETH-USD recording, paused at 04:45:54 UTC, with the paper bot's panels on.*
+
+![LIVE: the live Coinbase ETH-USD feed through mmlab serve with the paper bot quoting, 07:30:46 UTC](docs/img/terminal-live.png)
+
+*LIVE: the Coinbase ETH-USD feed, with the paper bot quoting on it through the same engine (07:30:46 UTC, 2026-12-12).*
 
 ### Headline: breakeven vs the real fee ladder
 | Product | Primary breakeven maker fee (50 ms – 1 s) | Best published tier (VIP 8) | Gap | Tiers that break even (primary) |
 |---|---|---|---|---|
 | ETH-USD | −0.30 to −0.36 bps | 0.00 bps | −0.30 to −0.36 bps | none |
 | BTC-USD | −0.77 to −0.83 bps | 0.00 bps | −0.77 to −0.83 bps | none |
-| SOL-USD | −0.01 to −0.32 bps (band −1.8 to +4.2) | 0.00 bps | −0.01 to −0.32 bps | none (primary); VIP 3–8 in the optimistic model |
+| SOL-USD | −0.01 to −0.32 bps (band −1.8 to +4.2) | 0.00 bps | −0.01 to −0.32 bps | none (primary); VIP 3–8 in the optimistic model (VIP 2 too at 50 ms) |
 
 The ladder runs Intro 50 · Advanced 1 35 · Advanced 2 15 · Advanced 3 10 · VIP 1 6 · VIP 2 4 · VIP 3 1 · VIP 4–8 0 bps maker. `mmlab lab` prints which tiers break even for every row.
 
@@ -38,9 +41,9 @@ Real recordings of Coinbase Advanced Trade's public WebSocket (`level2`, `market
 | `fixtures/sessions/*` | BTC 2 min, ETH 5 min | committed | Used by the tests |
 
 Measured feed facts:
-- **Book batching:** level-2 updates arrive in batches about every 50 ms.
-- **Sequence numbers:** they span all channels on a connection, with zero breaks in 171k messages.
-- **Trade vs book timing:** a trade and its book change never share a timestamp. The book change lands a median 27 ms after the trade (p90 81 ms).
+- **Book batching:** level-2 updates arrive in batches about every 50 ms (median spacing 50.3 ms on BTC's clean segment, 52.2 ms on ETH, 69.5 ms on SOL).
+- **Sequence numbers:** they span all channels on a connection, with zero breaks in 393,465 checks across the three sessions (171,791 BTC, 122,919 ETH, 98,755 SOL).
+- **Trade vs book timing:** a trade and its book change never share a timestamp. The book change lands a median 27 ms after the trade (p90 81 ms) on BTC's clean first 70 minutes, 17 ms (p90 53 ms) on ETH and 6 ms (p90 36 ms) on SOL.
 - **Trade side:** Coinbase's trade `side` is the resting order's side.
 
 ### Method
@@ -83,7 +86,7 @@ Level 2 has no order IDs, so the bot's queue position is modelled with three que
 - **Cancel volume:** 60% of the cancel volume at the bot's price levels is *forced* ahead, and only **6% is genuinely ambiguous**.
 - **Why it still matters:** that 6% sits at the front of the queue, where fills happen, so it still moves fill counts by about ±30% (5.7k / 6.8k / 9.3k fills).
 - **Matching window:** trades matched late to their book change level off by 100 ms (2 → 40 → 86 → 89 BTC at 5 / 25 / 100 / 250 ms). That is consistent with the measured lag and confirms the 100 ms window. Smaller windows count a trade's own book change as a cancel as well, which inflates fills.
-- **What holds:** BTC's breakeven is negative in every model at every window. The credible range is about −1.1 to −0.2 bps, with the primary model at −0.77 (and within −0.75 to −0.77 for any window of 25 ms or more).
+- **What holds:** BTC's breakeven is negative in every model at every window. For windows of 25 ms or more the range across models is about −1.1 to −0.2 bps, with the primary model at −0.77 (and within −0.75 to −0.77 for any window of 25 ms or more).
 - **ETH:** late matches also level off by 100 ms (11 → 119 → 224 → 235 ETH at 5 / 25 / 100 / 250 ms). The breakeven stays between −0.47 and −0.31 bps in every model at every window.
 - **What the band does not bracket:** PnL and breakeven. The same orders filled at different moments meet different mids, so these numbers are always reported per model.
 
@@ -173,6 +176,7 @@ npm --prefix web ci            # web app; Node version in web/.nvmrc
   python3 -m mmlab lab sessions/<id> [--latency-ms 50 --latency-ms 1000] [--json]
   python3 -m mmlab calibrate sessions/<id>
   ```
+  The files in `results/v2/` are exactly `lab`, `calibrate` and `measure` with `--json` and default settings on the three sessions in Data (plus `measure --conn 0` for BTC's clean segment). The recordings themselves are not in the repo (`sessions/` is git-ignored); the tests use the short fixtures.
 - **Serve** recordings to the web terminal, then open http://127.0.0.1:5173. The server listens on 127.0.0.1:8765 and refuses a non-local address without `--allow-remote`.
   ```
   python3 -m mmlab serve --sessions sessions
