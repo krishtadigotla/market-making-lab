@@ -260,6 +260,34 @@ The UI band is the **min … max PnL across the three models**, each end labelle
 
 **Which model drives the bot.** The primary (probabilistic) model is the only one that drives state: its fills set inventory, the quote skew, the inventory gauge, max-position limits and manual-order fills. The pessimistic and optimistic models run as **shadow books**: they receive exactly the same quote, cancel and manual-order events as the primary and compute their own fills, inventory and PnL, but never feed back into quoting. The band therefore answers "same decisions, different fill assumptions". The max-loss limit and kill switch trigger on the **minimum PnL across all three models**, and on primary inventory for position limits. Shadow books may exceed the position limit when their fills diverge; their inventories are shown next to the primary's so this is visible.
 
+### Execution sim: as built (backend lane, 2026-12-12)
+**Where it lives.**
+- `mmlab/engine/execution.py`: orders, latency, the three queue models and fills.
+- `mmlab/engine/bot.py`: strategy, per-model ledgers, limits, kill switch and gap policy.
+- Parameters are in `config/bot.toml`, per product. A run records the parameters it used.
+- Tests are in `tests/test_execution.py` and run on the real BTC 2-minute and ETH 5-minute fixtures. The ETH fixture is `fixtures/sessions/eth-usd-5m`, recorded 2026-12-12, 812 KB.
+
+**Defaults** (from the recordings):
+
+| Product | Quote size | Max position | Inventory skew |
+|---|---|---|---|
+| ETH-USD | 0.05 ETH (≈ 2% of the median 2.3 ETH touch) | 0.5 ETH | 1 bps per ETH |
+| SOL-USD | 1 SOL | 10 SOL | — |
+| BTC-USD | 0.001 BTC | 0.01 BTC | — |
+
+- Order and cancel latency are 100 ms each. Max loss is $50.
+- `risk_tier = "top"`. Measured at retail fees, the 50 bps maker fee is about 55× ETH's 0.9 bps spread, so the max-loss kill would fire on fees alone. Retail PnL is still computed and shown for every run.
+- **Fees:** the session's stored fee table (record time). `verified = false` until the owner supplies the real tier. An explicit `--fee-table` override is labelled as such.
+
+**Behaviour decided while building** (each has a test):
+- **Late trades never move our queue.** A trade stamped before our order went live never touches our queue. Trades arrive about 25 ms after the book, so the visible size we joined behind already reflects them.
+- **In-flight cancels.** An order cancelled while still in flight still rests from when it reaches the exchange until the cancel reaches it, and can fill in that window.
+- **Trade credit.** Trade size at a price is credited for matching even when we have no order there. A later drop at that price within 100 ms is then not mistaken for a cancel.
+- **Model ordering.** For every order at every event, queue ahead and remaining size satisfy optimistic ≤ probabilistic ≤ pessimistic. The probabilistic cut is capped at the cancel size, and late-match undos round so the order holds. This is checked after every event of both real fixtures.
+- **Shadow copies.** A shadow model's copy of an order ends when the primary's copy ends. The bot's decisions follow the primary.
+- **Strategy (v0).** It joins the touch and never improves it. Inventory skew backs off the side that would grow inventory. Quote size is capped so that inventory plus every open order on that side (including ones still cancelling) stays within max position.
+- **Speed.** About 6,400 events/s: 5 minutes of ETH takes 0.7 s, 2 hours about 20 s.
+
 ### PnL identity with fees
 - Each fill records `fee = notional × fee_rate(tier, maker/taker)`; a maker rebate is a negative fee. Fees are subtracted from cash at fill time.
 - v2 identity, per model and per tier: **total = spread capture + adverse selection + later drift + gap drift + bucketing − fees**. Spread capture, adverse selection and later drift are v1's definitions (inventory PnL split at horizon L). Gap drift is the MTM of inventory across flagged feed gaps, carved out of the inventory PnL terms. Bucketing is the exact-mid vs bucket-mid difference (zero in step mode). Without gaps and in step mode, the identity reduces exactly to v1's.
