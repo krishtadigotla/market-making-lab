@@ -39,6 +39,11 @@ kbd.off { opacity: .6; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
 .clock { font-size: 12px; }
 .strip { display: flex; align-items: center; gap: 16px; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; }
+/* KILL never shrinks or gets clipped: the paper note gives way first (KILL itself still says paper) */
+.strip > * { flex-shrink: 0; }
+.strip .spacer { flex: 1 1 0; min-width: 0; }
+.strip .paper-note { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1439px) { .strip { gap: 10px; } } /* 1280 fallback: room for KILLED + Resume */
 .strip .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-right: 6px; }
 .kill { border-color: var(--loss); color: var(--loss); font-weight: 600; letter-spacing: .06em; }
 
