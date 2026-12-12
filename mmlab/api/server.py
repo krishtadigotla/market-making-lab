@@ -10,6 +10,7 @@ most 4 per viewer) or from the session start.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import copyreg
 import importlib
 import io
@@ -265,10 +266,9 @@ async def live_stream(ws: WebSocket, hub, bot: bool = True) -> None:
     async def controls():
         while True:
             text = await ws.receive_text()
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                await ws.send_json(error_frame("MM-API-003", "control frame is not JSON", 'send {"type":"control",...}'))
+            msg = parse_control(text)
+            if msg is None:
+                await ws.send_json(error_frame("MM-API-003", *NOT_A_CONTROL))
                 continue
             if msg.get("type") != "control":
                 continue
@@ -431,10 +431,9 @@ class ReplaySession:
         try:
             while True:
                 text = await self.ws.receive_text()
-                try:
-                    msg = json.loads(text)
-                except json.JSONDecodeError:
-                    await self.ws.send_json(error_frame("MM-API-003", "control frame is not JSON", "send {\"type\":\"control\",...}"))
+                msg = parse_control(text)
+                if msg is None:
+                    await self.ws.send_json(error_frame("MM-API-003", *NOT_A_CONTROL))
                     continue
                 await self.controls.put(msg)
                 self._control_arrived.set()
@@ -481,6 +480,9 @@ class ReplaySession:
 
     async def _play(self) -> None:
         fb, it, pending = FrameBuilder(), replay_events(self.path), None
+        # Events read but not yet played when a control cut a batch short. A flat queue in front of ``it``:
+        # wrapping ``it`` in a generator per control nested without bound (RecursionError after ~1000 controls).
+        backlog: deque = deque()
         anchor_wall = anchor_recv = None
         prev_recv = 0
         last_status = 0.0
@@ -511,6 +513,7 @@ class ReplaySession:
                                                             "send a release position >= 0 from a frame's release_pos"))
                         continue
                     fb, it, pending = await asyncio.to_thread(self._fast_forward, self.path, target)
+                    backlog.clear()
                     self.out.drop_all()
                     if self.bf is not None:
                         # controls after the seek target no longer happened
@@ -552,7 +555,10 @@ class ReplaySession:
 
             batch = [pending] if pending is not None else []
             pending = None
-            batch += await asyncio.to_thread(lambda: [e for _, e in zip(range(BATCH), it)])
+            if backlog:
+                batch += [backlog.popleft() for _ in range(min(BATCH, len(backlog)))]
+            else:
+                batch += await asyncio.to_thread(lambda: [e for _, e in zip(range(BATCH), it)])
             if not batch:
                 for f in fb.flush():
                     await self.out.send(f)
@@ -580,7 +586,7 @@ class ReplaySession:
                         break
                     await self.out.flush_due()
                 if interrupted:  # a control arrived during a quiet stretch: handle it now, replay ev after
-                    it = _chain(batch[i:], it)
+                    backlog.extendleft(reversed(batch[i:]))
                     break
                 frames = fb.apply(ev)
                 for f in frames:
@@ -596,10 +602,17 @@ class ReplaySession:
                 if not self.controls.empty():
                     rest = batch[i + 1:]
                     if rest:  # handle the control first; keep unsent events in order
-                        it = _chain(rest, it)
+                        backlog.extendleft(reversed(rest))
                     break
 
 
-def _chain(first: list, rest):
-    yield from first
-    yield from rest
+def parse_control(text: str) -> dict | None:
+    """A control frame as a dict, or None when it is not a JSON object ([] or 1 would crash ``msg.get``)."""
+    try:
+        msg = json.loads(text)
+    except ValueError:  # JSONDecodeError, and int literals past Python's digit limit
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+NOT_A_CONTROL = ("control frame is not a JSON object", 'send {"type":"control","action":...}')
