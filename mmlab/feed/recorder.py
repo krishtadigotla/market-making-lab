@@ -91,7 +91,6 @@ async def record(
     connect: Callable = default_connect,
     url: str = WS_URL,
     clock_ns: Callable[[], int] = time.time_ns,
-    monotonic: Callable[[], float] = time.monotonic,
     sleep: Callable = asyncio.sleep,
     stop: asyncio.Event | None = None,
     max_retries: int = 8,
@@ -138,7 +137,13 @@ async def record(
         if len(gaps) < MAX_GAPS_IN_META:
             gaps.append(entry)
 
-    deadline = monotonic() + duration_s
+    # The deadline is wall-clock time (the injected clock_ns), not time.monotonic(): on macOS
+    # monotonic time stops while the machine sleeps, which once stretched a 2 h recording
+    # by the length of a sleep.
+    def now_s() -> float:
+        return clock_ns() / 1e9
+
+    deadline = now_s() + duration_s
     conn = -1
     failures = 0
     status = "complete"
@@ -158,7 +163,7 @@ async def record(
         raise TimeoutError
 
     try:
-        while not stop.is_set() and monotonic() < deadline:
+        while not stop.is_set() and now_s() < deadline:
             conn += 1
             reason = None
             try:
@@ -169,15 +174,19 @@ async def record(
                         await ws.send(frame)  # outbound frames are never recorded
                     last_seq = None
                     while True:
-                        remaining = deadline - monotonic()
+                        remaining = deadline - now_s()
                         if remaining <= 0 or stop.is_set():
                             break
+                        waited_from = now_s()
                         try:
                             raw = await recv_or_stop(ws, min(remaining, idle_timeout_s))
                         except TimeoutError:
-                            if deadline - monotonic() <= 0:
+                            if deadline - now_s() <= 0:
                                 break
-                            reason = f"idle {idle_timeout_s:g}s"
+                            waited = now_s() - waited_from
+                            # far more wall time than the timeout: the host slept or froze
+                            reason = (f"host sleep or stall: {waited:.0f}s wall time without data"
+                                      if waited > 3 * idle_timeout_s else f"idle {idle_timeout_s:g}s")
                             break
                         if raw is None:
                             break
@@ -214,7 +223,7 @@ async def record(
             if failures > max_retries:
                 status = "failed"
                 break
-            if not stop.is_set() and monotonic() < deadline:
+            if not stop.is_set() and now_s() < deadline:
                 await sleep(backoff_s(failures))
         if stop.is_set() and status != "failed":
             status = "interrupted"

@@ -42,7 +42,9 @@ def _frac_digits(ts: str) -> int:
     return len(frac)
 
 
-def measure(path: str | Path) -> dict:
+def measure(path: str | Path, conns: set[int] | None = None) -> dict:
+    """``conns`` restricts the measurement to those connection numbers (e.g. the clean awake
+    segment of a recording that spans a host sleep)."""
     path = Path(path)
     meta = read_meta(path)
 
@@ -73,7 +75,10 @@ def measure(path: str | Path) -> dict:
         best["bid"] = -bid_heap[0] if bid_heap else None
         best["ask"] = ask_heap[0] if ask_heap else None
 
+    delayed = 0  # market-data messages received > 1 s after their exchange send time
     for rec in iter_records(path):
+        if conns is not None and rec["conn"] not in conns:
+            continue
         recv = rec["recv_ns"]
         first_recv = recv if first_recv is None else first_recv
         last_recv = recv
@@ -100,7 +105,9 @@ def measure(path: str | Path) -> dict:
         if isinstance(ts, str):
             digits["envelope"][_frac_digits(ts)] += 1
             if ch in ("l2_data", "market_trades"):
-                env_latency_ms.append((recv - parse_ts_ns(ts)) / 1e6)
+                lat_ms = (recv - parse_ts_ns(ts)) / 1e6
+                env_latency_ms.append(lat_ms)
+                delayed += lat_ms > 1000
 
         for ev in msg.get("events", []):
             if ch == "l2_data":
@@ -195,10 +202,14 @@ def measure(path: str | Path) -> dict:
         "duration_h": round(hours, 4),
         "messages": dict(counts),
         "gap_markers": gap_markers,
-        "storage": {"bytes": size_bytes, "mb_per_hour": round(size_bytes / 1e6 / hours, 2) if hours > 0 else None},
+        "storage": {"bytes": size_bytes,
+                    "mb_per_hour": round(size_bytes / 1e6 / hours, 2) if hours > 0 and conns is None else None},
         "level2_update_spacing_ms": _pct(spacing_ms),
         "timestamp_fraction_digits": {k: dict(v) for k, v in digits.items()},
+        "connections": sorted(conns) if conns is not None else "all",
         "feed_latency_ms": {"envelope": _pct(env_latency_ms), "event": _pct(event_latency_ms)},
+        "delayed_delivery": {"messages_over_1s": delayed,
+                             "share": round(delayed / len(env_latency_ms), 4) if env_latency_ms else None},
         "sequence_num": {
             "checked": seq_checked,
             "breaks": seq_breaks,

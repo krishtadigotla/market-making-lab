@@ -19,11 +19,12 @@ from mmlab.feed.events import replay_events
 from mmlab.feed.session import SessionFormatError, read_meta
 
 from . import checkpoints
-from .stream import BOOK_DEPTH, CONFLATION_MS, STREAM_VERSION, FrameBuilder, error_frame
+from .stream import BOOK_DEPTH, CONFLATION_MS, STREAM_MINOR, STREAM_VERSION, BotFrames, FrameBuilder, error_frame
 
 SPEED_MIN, SPEED_MAX = 0.25, 64.0
 STATUS_EVERY_S = 1.0
 BATCH = 256  # events read per blocking step
+MAX_PAUSE_NS = 5_000_000_000  # recorded pauses longer than this (host sleep, outage) replay as instant
 
 
 def session_summary(path: Path) -> dict:
@@ -88,7 +89,8 @@ def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
         return list_sessions(root)
 
     @app.websocket("/api/stream")
-    async def stream(ws: WebSocket, session: str | None = None, speed: float = 1.0, mode: str = "replay"):
+    async def stream(ws: WebSocket, session: str | None = None, speed: float = 1.0, mode: str = "replay",
+                     bot: int = 1):
         await ws.accept()
         if mode == "live":
             await ws.send_json(error_frame("MM-API-002", "live mode is not available yet",
@@ -103,16 +105,47 @@ def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
             return
         asyncio.create_task(ensure_index(root / session))
         try:
-            await ReplaySession(ws, root / session, known[session], clamp_speed(speed)).run()
+            await ReplaySession(ws, root / session, known[session], clamp_speed(speed), bot=bool(bot)).run()
         except WebSocketDisconnect:
             pass
 
     return app
 
 
+def make_bot(path: Path, products: list[str]) -> BotFrames | None:
+    """The paper bot for a session, or None if a product has no [section] in config/bot.toml."""
+    from mmlab.engine.bot import BotConfigError, Desk, load_fee_table, load_params
+
+    try:
+        return BotFrames(Desk({p: load_params(p) for p in products}, load_fee_table(path)))
+    except BotConfigError:
+        return None
+
+
+def rebuild_bot(path: Path, products: list[str], target: int, controls: list) -> BotFrames | None:
+    """Bot state just before release position ``target``: the bot is deterministic, so it is re-run
+    from the session start with the same controls (≈ 6,000 events/s, no frames built)."""
+    bf = make_bot(path, products)
+    if bf is None:
+        return None
+    pending = sorted(controls, key=lambda c: c[0])
+    for ev in replay_events(path):
+        if ev.pos >= target:
+            break
+        while pending and pending[0][0] <= ev.pos:
+            bf.desk.control(pending.pop(0)[1])
+        bf.apply(ev, [], quiet=True)
+    for _, action in pending:
+        bf.desk.control(action)
+    return bf
+
+
 class ReplaySession:
-    def __init__(self, ws: WebSocket, path: Path, summary: dict, speed: float):
+    def __init__(self, ws: WebSocket, path: Path, summary: dict, speed: float, bot: bool = True):
         self.ws, self.path, self.summary, self.speed = ws, path, summary, speed
+        self.bot_on = bot
+        self.bf: BotFrames | None = make_bot(path, summary["products"]) if bot else None
+        self.bot_controls: list = []  # (release_pos, action), replayed on seek
         self.total = max(1, summary.get("records") or 1)
         self.playing = True
         self.controls: asyncio.Queue = asyncio.Queue()
@@ -141,7 +174,8 @@ class ReplaySession:
         await self.ws.send_json({
             "v": STREAM_VERSION, "type": "hello", "mode": "replay", "session": self.summary,
             "products": self.summary["products"], "speed": self.speed, "book_depth": BOOK_DEPTH,
-            "conflation_ms": CONFLATION_MS,
+            "conflation_ms": CONFLATION_MS, "minor": STREAM_MINOR,
+            "bot": self.bf.hello() if self.bf is not None else None,
         })
         reader = asyncio.create_task(self._read_controls())
         try:
@@ -152,6 +186,7 @@ class ReplaySession:
     async def _play(self) -> None:
         fb, it, pending = FrameBuilder(), replay_events(self.path), None
         anchor_wall = anchor_recv = None
+        prev_recv = 0
         last_status = 0.0
         await self.ws.send_json(self._status(fb))
         while True:
@@ -170,12 +205,38 @@ class ReplaySession:
                 elif action == "seek":
                     target = int(msg.get("release_pos", 0))
                     fb, it, pending = await asyncio.to_thread(self._fast_forward, self.path, target)
+                    if self.bf is not None:
+                        # controls after the seek target no longer happened
+                        self.bot_controls = [c for c in self.bot_controls if c[0] <= target]
+                        self.bf = await asyncio.to_thread(rebuild_bot, self.path, self.summary["products"],
+                                                          target, self.bot_controls)
                     for product in fb.books:
                         await self.ws.send_json(fb.book_frame(product))
+                    if self.bf is not None:
+                        for f in self.bf.after_control():
+                            await self.ws.send_json(f)
                     anchor_wall = None
+                elif action in ("kill", "resume"):
+                    if self.bf is None:
+                        await self.ws.send_json(error_frame("MM-API-003", f"{action}: this stream has no bot",
+                                                            "open the stream with bot=1 on a product in config/bot.toml"))
+                        continue
+                    if action == "resume" and msg.get("confirm") is not True:
+                        await self.ws.send_json(error_frame("MM-API-003", "resume needs confirmation",
+                                                            'send {"type":"control","action":"resume","confirm":true}'))
+                        continue
+                    ctl = {"action": action}
+                    self.bot_controls.append((fb.last_pos + 1, ctl))
+                    self.bf.desk.control(ctl)
+                    for f in self.bf.after_control():
+                        await self.ws.send_json(f)
+                elif action in ("order", "cancel", "cancel_all", "params"):
+                    await self.ws.send_json(error_frame("MM-API-005", f"{action} is reserved for the paper-ticket milestone",
+                                                        "see stream format v1.1 in the v2 plan"))
+                    continue
                 else:
                     await self.ws.send_json(error_frame("MM-API-003", f"unknown control action {action!r}",
-                                                        "use play, pause, speed or seek"))
+                                                        "use play, pause, speed, seek, kill or resume"))
                     continue
                 await self.ws.send_json(self._status(fb))
 
@@ -189,6 +250,9 @@ class ReplaySession:
             if not batch:
                 for f in fb.flush():
                     await self.ws.send_json(f)
+                if self.bf is not None and fb.feed != "ended":
+                    for f in self.bf.flush():
+                        await self.ws.send_json(f)
                 fb.feed = "ended"
                 await self.ws.send_json(self._status(fb))
                 # stay open for seek/play controls after the end
@@ -198,14 +262,19 @@ class ReplaySession:
                 continue
 
             for i, ev in enumerate(batch):
-                if anchor_wall is None:
+                if anchor_wall is None or ev.recv_ns - prev_recv > MAX_PAUSE_NS:
                     anchor_wall, anchor_recv = time.monotonic(), ev.recv_ns
+                prev_recv = ev.recv_ns
                 due = anchor_wall + (ev.recv_ns - anchor_recv) / 1e9 / self.speed
                 delay = due - time.monotonic()
                 if delay > 0:
                     await asyncio.sleep(delay)
-                for f in fb.apply(ev):
+                frames = fb.apply(ev)
+                for f in frames:
                     await self.ws.send_json(f)
+                if self.bf is not None:
+                    for f in self.bf.apply(ev, frames):
+                        await self.ws.send_json(f)
                 now = time.monotonic()
                 if now - last_status >= STATUS_EVERY_S:
                     await self.ws.send_json(self._status(fb))

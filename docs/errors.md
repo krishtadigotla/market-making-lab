@@ -20,4 +20,6 @@ CLI exit codes: `0` ok · `1` runtime failure · `2` usage error · `3` interrup
 | MM-API-002 | Live mode requested before it exists | Replay a recording with `?session=<id>` |
 | MM-API-003 | Bad control frame | Send `{"type":"control","action":"play"|"pause"|"speed"|"seek",...}` |
 | MM-API-004 | `mmlab serve` asked to bind a non-local address | Keep `127.0.0.1`, or pass `--allow-remote` |
+| MM-API-005 | A stream control that is reserved but not implemented yet (`order`, `cancel`, `cancel_all`, `params`) | Wait for the paper-ticket milestone; see stream format v1.1 |
+| MM-BOT-001 | Missing or invalid bot parameter (`config/bot.toml` section, value, or a `risk_tier` not in the fee table) | Fix `config/bot.toml` or the override |
 | MM-SES-004 | Asked to index a session that is still recording | Wait for the recording to finish |

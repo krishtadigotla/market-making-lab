@@ -23,8 +23,22 @@ def parse_duration(text: str) -> float:
     return sum(float(n) * mult[u] for n, u in parts)
 
 
+def _keep_awake() -> "subprocess.Popen | None":
+    """On macOS, prevent idle sleep for this process's lifetime (caffeinate -i -w <pid>).
+    A closed laptop lid still sleeps; the recorder then flags the hole as a gap."""
+    import os
+    import shutil
+    import subprocess
+
+    if sys.platform != "darwin" or not shutil.which("caffeinate"):
+        return None
+    return subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+
+
 def _cmd_record(args) -> int:
     from .feed.recorder import record
+
+    awake = None if args.allow_sleep else _keep_awake()
 
     async def run():
         stop = asyncio.Event()
@@ -36,8 +50,12 @@ def _cmd_record(args) -> int:
     try:
         res = asyncio.run(run())
     except FileExistsError as e:
+        if awake:
+            awake.terminate()
         print(f"MM-REC-002: session directory already exists: {e.filename}\nfix: choose another --out", file=sys.stderr)
         return EXIT_FAIL
+    if awake:
+        awake.terminate()
     m = res.meta
     summary = {k: m.get(k) for k in ("status", "records", "connections", "gaps", "disconnects", "counts")}
     summary["path"] = str(res.path)
@@ -57,12 +75,13 @@ def _cmd_measure(args) -> int:
     from .feed.session import SessionFormatError
 
     try:
-        out = measure(args.session)
+        out = measure(args.session, set(args.conn) if args.conn else None)
     except SessionFormatError as e:
         print(f"{e}", file=sys.stderr)
         return EXIT_FAIL
     if args.write:
-        (Path(args.session) / "measurements.json").write_text(json.dumps(out, indent=2))
+        name = "measurements.json" if not args.conn else "measurements-conn" + "-".join(map(str, sorted(args.conn))) + ".json"
+        (Path(args.session) / name).write_text(json.dumps(out, indent=2))
     print(json.dumps(out, indent=None if args.json else 2))
     return EXIT_OK
 
@@ -97,6 +116,60 @@ def _cmd_spike(args) -> int:
     return EXIT_OK
 
 
+def _sim_one(session, latency_ms, fee_table):
+    from .engine.bot import run_session
+    from .study.pnl import analyze_run, public
+
+    over = {} if latency_ms is None else {"order_latency_ms": latency_ms, "cancel_latency_ms": latency_ms}
+    return public(analyze_run(run_session(session, over, fee_table_path=fee_table)))
+
+
+def _cmd_sim(args) -> int:
+    from .engine.bot import BotConfigError
+    from .feed.session import SessionFormatError
+
+    try:
+        out = _sim_one(args.session, args.latency_ms, args.fee_table)
+    except (SessionFormatError, BotConfigError, ValueError) as e:
+        print(f"{e}", file=sys.stderr)
+        return EXIT_FAIL
+    print(json.dumps(out, indent=None if args.json else 2))
+    return EXIT_OK
+
+
+def _cmd_lab(args) -> int:
+    """The headline study: breakeven maker fee and edge per fill vs latency, per queue model."""
+    from .engine.bot import BotConfigError
+    from .feed.session import SessionFormatError
+
+    rows = []
+    try:
+        for lat in args.latency_ms:
+            rep = _sim_one(args.session, lat, args.fee_table)
+            for m, r in rep["models"].items():
+                rows.append({"latency_ms": lat, "model": m, "fills": r["fills"],
+                             "fill_rate_per_min": r["fill_rate_per_min"],
+                             "breakeven_maker_bps": r["breakeven_maker_bps"],
+                             "edge_5s_bps": r["markouts"]["5"]["mean_bps"], "edge_5s_ci95_bps": r["markouts"]["5"]["ci95_bps"],
+                             "components_usd": r["components_usd"], "total_usd": r["total_usd"]})
+    except (SessionFormatError, BotConfigError, ValueError) as e:
+        print(f"{e}", file=sys.stderr)
+        return EXIT_FAIL
+    out = {"session": str(args.session), "product": rep["product"], "params": rep["params"],
+           "fee_table": rep["fee_table"], "valid_minutes": rep["valid_minutes"], "grid": rows}
+    if args.json:
+        print(json.dumps(out))
+        return EXIT_OK
+    print(f"{out['product']}  {out['session']}  ({out['valid_minutes']:.1f} valid min; fees verified: {out['fee_table']['verified']})")
+    print(f"{'latency':>8} {'model':>14} {'fills':>6} {'/min':>6} {'breakeven maker bps':>20} {'5 s edge bps [95% CI]':>28}")
+    for r in rows:
+        ci = r["edge_5s_ci95_bps"]
+        edge = "n/a" if r["edge_5s_bps"] is None else f"{r['edge_5s_bps']:+.3f} [{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else f"{r['edge_5s_bps']:+.3f}"
+        be = "n/a" if r["breakeven_maker_bps"] is None else f"{r['breakeven_maker_bps']:+.3f}"
+        print(f"{r['latency_ms']:>6g}ms {r['model']:>14} {r['fills']:>6} {r['fill_rate_per_min'] or 0:>6.1f} {be:>20} {edge:>28}")
+    return EXIT_OK
+
+
 def _cmd_index(args) -> int:
     from .api.checkpoints import build
     from .feed.session import SessionFormatError
@@ -120,11 +193,13 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--out", default="sessions", help="parent directory for the session (default sessions/)")
     r.add_argument("--max-retries", type=int, default=8, help="consecutive reconnect failures before giving up")
     r.add_argument("--json", action="store_true", help="machine-readable summary")
+    r.add_argument("--allow-sleep", action="store_true", help="macOS: do not hold a caffeinate idle-sleep assertion")
     r.set_defaults(func=_cmd_record)
 
     m = sub.add_parser("measure", help="first-recording measurements for one session")
     m.add_argument("session", help="session directory")
     m.add_argument("--write", action="store_true", help="also write measurements.json into the session")
+    m.add_argument("--conn", type=int, action="append", help="only these connection numbers (repeatable)")
     m.add_argument("--json", action="store_true", help="single-line JSON")
     m.set_defaults(func=_cmd_measure)
     sp = sub.add_parser("spike", help="feasibility spike: crude pessimistic fill-on-trade-through sim at several latencies")
@@ -133,6 +208,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--max-pos", type=int, default=5, help="position cap in lots")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=_cmd_spike)
+
+    si = sub.add_parser("sim", help="run the paper market maker over a recorded session and report PnL, markouts and desk metrics")
+    si.add_argument("session")
+    si.add_argument("--latency-ms", type=float, help="order and cancel latency (default: config/bot.toml)")
+    si.add_argument("--fee-table", type=Path, help="fee table TOML overriding the one stored with the session (labelled)")
+    si.add_argument("--json", action="store_true")
+    si.set_defaults(func=_cmd_sim)
+    lb = sub.add_parser("lab", help="headline study: breakeven maker fee and 5 s edge vs latency, per queue model")
+    lb.add_argument("session")
+    lb.add_argument("--latency-ms", type=float, action="append", help="repeatable; default 50 100 250 500 1000")
+    lb.add_argument("--fee-table", type=Path)
+    lb.add_argument("--json", action="store_true")
+    lb.set_defaults(func=_cmd_lab)
 
     ix = sub.add_parser("index", help="build seek checkpoints for a finished session (serve also does this on first open)")
     ix.add_argument("session", help="session directory")
@@ -153,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
-    if getattr(args, "latency_ms", "unset") is None:
+    if args.func in (_cmd_spike, _cmd_lab) and args.latency_ms is None:
         args.latency_ms = [50, 100, 250, 500, 1000]
     if getattr(args, "product", "unset") is None:
         args.product = ["BTC-USD"]

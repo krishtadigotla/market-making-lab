@@ -1,6 +1,7 @@
 """Recorder, session format and first-recording measurements, tested with a scripted fake feed."""
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -94,9 +95,9 @@ async def no_sleep(_s):
 def run_record(tmp_path, feed, **kw):
     async def go():
         feed.stop = asyncio.Event()
-        clock = iter(range(1_000_000_000, 10**18, 1_000_000))
+        clock = kw.pop("clock_ns", time.time_ns)
         return await record(["BTC-USD"], tmp_path, kw.pop("duration_s", 3600), session_id="s", connect=feed,
-                            sleep=no_sleep, stop=feed.stop, fee_table=FEES, clock_ns=lambda: next(clock),
+                            sleep=no_sleep, stop=feed.stop, fee_table=FEES, clock_ns=clock,
                             idle_timeout_s=kw.pop("idle_timeout_s", 0.05), **kw)
     return asyncio.run(go())
 
@@ -305,3 +306,69 @@ def test_cli_measure_writes_json(tmp_path, capsys):
     path = _measured_session(tmp_path)
     assert main(["measure", str(path), "--write", "--json"]) == 0
     assert json.loads((path / "measurements.json").read_text())["trade_level2_alignment"]["trades"] == 2
+
+
+def test_host_sleep_does_not_extend_the_recording(tmp_path):
+    """Regression: the deadline used time.monotonic(), which stops during macOS sleep, so a
+    2 h recording overran by the sleep time. A wall-clock jump past the deadline ends it."""
+    jump = {"ns": 0}
+
+    def wall():
+        return time.time_ns() + jump["ns"]
+
+    class SleepyWS(FakeWS):
+        async def recv(self):
+            if not self.frames:
+                jump["ns"] = 120 * 1_000_000_000  # the host "slept" for 2 minutes
+                await asyncio.sleep(3600)
+            return await super().recv()
+
+    class SleepyFeed(FakeFeed):
+        def __call__(self, url):
+            self.calls += 1
+            return SleepyWS(self.connections.pop(0), self.sent) if self.connections else FakeWS([], self.sent, self.stop.set)
+
+    res = run_record(tmp_path, SleepyFeed([[hb(0, 0)]]), duration_s=60, idle_timeout_s=0.05, clock_ns=wall)
+    assert res.status == "complete"
+    assert "disconnect" not in markers(res.path)
+
+
+def test_wall_gap_far_beyond_idle_timeout_is_labelled_as_sleep(tmp_path):
+    jump = {"ns": 0}
+
+    def wall():
+        return time.time_ns() + jump["ns"]
+
+    class StallWS(FakeWS):
+        async def recv(self):
+            if self.frames == ["IDLE"]:
+                jump["ns"] += 30 * 1_000_000_000
+            return await super().recv()
+
+    feed = FakeFeed([[hb(0, 0), "IDLE"], [hb(0, 1)]])
+    orig = feed.__call__
+
+    def connect(url):
+        ws = orig(url)
+        ws.__class__ = StallWS
+        return ws
+
+    async def go():
+        feed.stop = asyncio.Event()
+        return await record(["BTC-USD"], tmp_path, 3600, session_id="s2", connect=connect, sleep=no_sleep,
+                            stop=feed.stop, fee_table=FEES, clock_ns=wall, idle_timeout_s=0.05)
+    res = asyncio.run(go())
+    disc = next(r for r in iter_records(res.path) if r.get("marker") == "disconnect")
+    assert disc["reason"].startswith("host sleep or stall")
+
+
+def test_measure_can_restrict_to_connections(tmp_path):
+    first = [hb(0, 0), l2(1, 0, [("bid", "100.00", "2")], "snapshot"), hb(5, 2)]  # gap -> reconnect
+    second = [hb(0, 10), l2(1, 10, [("bid", "100.00", "2")], "snapshot"), l2(2, 20, [("bid", "100.00", "1")])]
+    path = run_record(tmp_path, FakeFeed([first, second])).path
+    all_ = measure(path)
+    only1 = measure(path, {1})
+    assert all_["connections"] == "all" and only1["connections"] == [1]
+    assert only1["messages"] == {"heartbeats": 1, "l2_data": 2}
+    # the scripted messages carry 20:00 UTC timestamps but are received now, hours "late"
+    assert only1["delayed_delivery"]["messages_over_1s"] == 2

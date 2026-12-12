@@ -75,15 +75,24 @@ Alpaca WS (SPY IEX quotes/trades, news)  ────────┼─> Recorde
 - Front end: React + TypeScript + Vite; Lightweight Charts (Apache-2.0) for price/PnL series; custom canvas components for the depth ladder and markout heatmap.
 - `hftbacktest` is a reference for queue and latency model design; adopting it as a dependency is decided in eng review.
 
-### First-recording findings (preliminary, 2-minute smoke recording 2026-12-11; confirm on the 2-hour recording)
-Measured with `mmlab measure` on `sessions/20261211T202059Z-btc-usd` (BTC ≈ 46,470).
-- **`sequence_num` spans all channels by exactly 1 per connection** (2,910 checks, 0 breaks). This selects the sequence_num branch of Latency resolution: order by it within a symbol, one connection per symbol.
-- **level2 is batched:** update spacing in exchange time is p50 50 ms, p90 73 ms, min 1.7 ms. The effective book resolution is about 50 ms, so Latency Lab points below that cannot be resolved from the book.
-- **Trades and level2 never share an exchange timestamp** (exact share 0.0 over 1,937 trades). The nearest same-price drop lags its trade by p50 30 ms, p90 81 ms. The default 5 ms matching tolerance would match nothing; the tolerance must come from this distribution (about 100 ms+). Decide on the 2-hour data.
-- **Trade `side` is the maker side:** 80% of BUY prints are at the bid and 69% of SELL prints at the ask. A "BUY" print means a resting buyer was hit, so it consumes the **bid** queue.
+### First-recording findings (measured on the 2-hour recording, 2026-12-11)
+Session `sessions/20261211T202401Z-btc-usd`, BTC-USD (≈ 46,400). Status `complete`: 171,811 records, 0 sequence breaks within any connection.
+
+**Read this first: the host slept mid-recording.** The Mac idle-slept on battery from minute 70 to 114 (36.9 min asleep per `pmset`). The recorder's deadline used `time.monotonic()`, which stops during macOS sleep, so the run lasted 156.5 wall minutes instead of 120 (fixed in `8f77ef5`: wall-clock deadline, `caffeinate -i` while recording, sleep-labelled disconnects). Effects on the data:
+- **Hole:** minutes 70–89 have no data. 6 disconnects, every one flagged, and each reconnect starts from a fresh snapshot. The book is never silently wrong.
+- **Late delivery:** connection 5 (min 101–110) and the start of connection 6 received data that macOS had buffered while asleep, **minutes late** (p50 100 s). The data is complete and in order (TCP queued it; zero sequence breaks), so **exchange-time analysis (book, markouts, spike) is valid for the whole session**. Local receive times there are wrong, which corrupts feed-latency stats and makes a 1x replay freeze and then burst.
+- **Clean segment:** connection 0 = minutes 0–70, 94,354 messages, zero delayed deliveries. All latency and timing figures below come from it (`mmlab measure <session> --conn 0`). Counts and alignment cover the whole session where noted.
+- **Follow-up:** the plan's success criterion "a 2-hour live session with zero unflagged gaps" is met (every gap is flagged), but this is not a continuous 2 hours. Record a second session with the fixed recorder (Mac on power, lid open) before the multi-session CIs.
+
+**Findings** (clean segment unless noted; the 2-minute smoke values from earlier are confirmed):
+- **`sequence_num` spans all channels by exactly 1 per connection.** 171,791 checks, 0 breaks (whole session). Decision: sequence_num ordering within a symbol, one connection per symbol, as designed.
+- **level2 is batched at ~50 ms:** update spacing p50 50.3 ms, p90 76.7 ms, p99 131 ms, min 1.6 ms. **Decision:** the analysis mid grid is 50 ms (the measured granularity, under the 100 ms cap), and Latency Lab points below 50 ms are dropped as unresolvable. The grid is {50, 100, 250, 500, 1000} ms, which keeps ≥ 4 resolvable points.
+- **Trades and level2 never share an exchange timestamp:** exact share 0.0 over 59,334 trades (93,852 over the whole session). The nearest same-price drop lags its trade by p50 27 ms, p90 81 ms, p99 475 ms, and 3.9% of trades have no drop within 1 s. **Decision:** the matching tolerance is 100 ms of exchange time (covers p90 with margin; the 5 ms default would match nothing), with late matches handled by the E2 undo rule. Revisit if the probabilistic model's calibration shows sensitivity.
+- **Trade `side` is the maker side** (confirmed): BUY prints are at the bid 74% of the time and SELL prints at the ask 69%. The stream already converts to `aggressor`.
 - **Timestamps:** level2 `event_time` and trade `time` have microsecond precision (trailing zeros trimmed); the envelope has nanoseconds.
-- **Feed latency** (receive − exchange event time): p50 58 ms, p90 110 ms, p99 176 ms. This includes residual clock offset.
-- **Storage:** about 20.5 MB per hour of BTC-USD, compressed with zstd.
+- **Feed latency** (receive − envelope send time): p50 35 ms, p90 75 ms, p99 120 ms. Measured against event time: p50 57 ms, p99 174 ms. This includes residual clock offset, and after the wake an NTP step shifted latency by ≈ −26 ms.
+- **Storage:** 20.8 MB for the session, ≈ 8 MB per wall-hour. The 2-minute estimate of 20.5 MB/h was inflated by the 4 MB opening snapshot. A 10-minute replay fixture fits well under the 20 MB budget.
+- **Message rates (clean segment):** ≈ 18.8 level2 messages/s, ≈ 3.7 trade messages/s, 1 heartbeat/s.
 
 ### Backend → UI stream format v1 (backend lane, 2026-12-11; the UI builds against this)
 This is a frozen contract. A change bumps `v` and is written here first. Everything streamed comes from a real recording (REPLAY) or the live Coinbase feed (LIVE); the backend never synthesizes market data.
@@ -108,12 +117,13 @@ This is a frozen contract. A change bumps `v` and is written here first. Everyth
 | `gap` | sequence gap or disconnect in the recording | `release_pos`, `ts_exch_us` (null if unknown), `reason`. The book is `valid: false` until the next snapshot |
 | `error` | any failure | `code` (`MM-…`, see `docs/errors.md`), `message`, `fix` |
 
-Reserved for the bot (shape decided when the execution sim lands; not emitted yet): `quotes`, `fill`, `pnl`, `risk`, `alert`.
+The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`, `alert`) are defined in **stream format v1.1** below.
 
 **Client → server frames (replay only).** `{"type":"control","action":"play"}` · `"pause"` · `{"action":"speed","value":4}` · `{"action":"seek","release_pos":N}`. A seek rebuilds the book from the last snapshot at or before `N` and then sends a fresh `book`.
 
 **Implemented (backend lane, commit on `feat/v2-recorder`):** `python3 -m mmlab serve` serves the format above for REPLAY. Notes for the UI lane:
 - `GET /api/sessions` lists only finished recordings. A recording still in progress (`status: recording`) is hidden until it completes.
+- **Replay pacing** follows recorded receive time, but any recorded pause longer than 5 s (host sleep, outage) replays instantly; the preceding `gap` frame marks it. The 2-hour session `20261211T202401Z-btc-usd` contains a 19-minute hole at minute 70 and a late-delivered burst at minutes 101–111 (see First-recording findings). Expect a fast burst there at 1x, not a freeze.
 - CORS allows `http://localhost:*` and `http://127.0.0.1:*`, so a Vite dev server can connect directly.
 - **Seek:** `seek` restores the nearest checkpoint (the full book every 2 minutes of exchange time, in `<session>/checkpoints/`, git-ignored) and replays at most 2 minutes of recording (≈ 1 s). The server builds the index in the background the first time a session is opened (`python3 -m mmlab index <session>` does it by hand). Until it is ready, a seek fast-forwards from the start, at up to ≈ 40 s on a 2-hour session. The UI should show a "seeking…" state until the next `book` frame arrives.
 - A real 2-minute recording is committed at `fixtures/sessions/btc-usd-2m` for offline development: `python3 -m mmlab serve --sessions fixtures/sessions`.
@@ -121,18 +131,135 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 
 **Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
 
-### Feasibility spike (build step 2): method; results pending the 2-hour recording
+### Backend → UI stream format v1.1: the bot (backend lane, frozen 2026-12-12; the UI builds these panels against it)
+**Versioning.**
+- v1.1 is **additive**. Every v1 frame is unchanged, and every frame still carries `v: 1`.
+- `v` is the major version and changes only on a breaking change. Additive changes raise `minor`, announced in `hello`.
+- The UI must ignore frame types it doesn't know. A v1.1 server talking to a v1 UI then works unchanged.
+- All v1 rules hold: decimal strings for prices, sizes and USD; integer `_us` exchange times; `release_pos` never decreases.
+
+**Vocabulary used below.**
+- **Models:** `"probabilistic"` (primary: drives quoting, inventory and limits), `"pessimistic"` and `"optimistic"` (shadow books: same orders, own fills).
+- **Fee tiers:** the keys of the session's stored fee table, currently `"retail"` and `"top"`. Every USD figure that depends on fees is given per tier, as `{retail: "…", top: "…"}`.
+- **Units:** USD amounts are decimal strings rounded to 1e-6, and bps are numbers rounded to 0.01. Inventory is a decimal string in base units (ETH).
+- **Products:** frames carry `product` only for the products the bot quotes, listed in `hello.bot.products`.
+
+**`hello` gains** `minor: 1` and `bot` (null when the session runs without the bot):
+- `products`: products the bot quotes.
+- `primary_model`: `"probabilistic"`. `models`: all three model names.
+- `fee_tiers`: tier names. `fee_table`: `{verified, retrieved, source}`, the stored table's metadata. **The UI shows "fees unverified" while `verified` is false.**
+- `latency_ms`: `{order, cancel}` (simulated, exchange time).
+- `params`: `{quote_size, max_position, max_loss_usd, risk_tier, skew_bps_per_unit, min_half_spread_bps, settle_s}`, numbers or decimal strings.
+- `markout_horizons_s`: `[1, 5, 10, 30]`. `adverse_horizon_s`: L = 1.
+- `analysis_grid_ms`: 50.
+
+**New server → client frames:**
+
+| type | When | Fields |
+|---|---|---|
+| `quotes` | Our resting orders changed (placed, went live, repriced, cancelled, filled) or their queue position changed; at most one per product per 50 ms window, sent with that window's `book` frame | `product`, `release_pos`, `ts_exch_us`, `bid`, `ask`. Each side is null or `{order_id, price, size, remaining, state, queue_ahead}`. `state` is `"pending"` (inside order latency), `"live"` or `"cancelling"` (inside cancel latency, can still fill). `queue_ahead` is `{probabilistic, pessimistic, optimistic}`, the visible size ahead of us (decimal string or null while pending); the ladder shows it as a range. `remaining` is the primary model's |
+| `fill` | Every fill, in every model | `product`, `release_pos`, `ts_exch_us`, `fill_id` (unique per stream), `model`, `order_id`, `side` (`"buy"`/`"sell"`, our side), `price`, `size`, `cause` (`"at_price"`: the queue ahead was consumed / `"trade_through"`: printed beyond our price), `trade_id` (Coinbase trade that filled it), `mid` (exact mid at the fill), `fee` (per tier), `inventory_after`, `queue_ahead_before` (all three models at that instant, for fill detail), `book` (top 10 levels per side at the fill, same shape as `book.bids`/`asks`; primary fills only, else null) |
+| `markout` | Each horizon of each fill as it matures (its exchange time passes) | `product`, `release_pos`, `fill_id`, `model`, `horizon_s`, `mid` (grid mid at fill time + horizon), `markout_usd`, `markout_bps` (positive = good for us), `dropped` (true if the window crossed a feed gap; then `mid` and the markout values are null) |
+| `pnl` | On every fill, and at least once per second | `product`, `release_pos`, `ts_exch_us`, `mark_mid`, `models`: per model `{inventory, cash, fills, volume_usd, fees, realized, unrealized, total, components}`, where `fees`, `realized` and `total` are per tier, and `components` = `{spread_capture, adverse_selection, later_drift, gap_drift, bucketing}` (fee-free; **identity: total[tier] = Σ components − fees[tier]**). `band`: per tier `{min, min_model, max, max_model, primary}`. `adverse_pending`: number of fills younger than L, whose adverse part still sits in `later_drift` |
+| `markouts` | Once per second | `product`, `model` (`"probabilistic"`), `grouping` (`"aggressor_size"`), `buckets`: `{all, small, medium, large}`, each `{n, mean_bps: {"1": …, "5": …, "10": …, "30": …}, ci95_bps: {…: [lo, hi]}}`. Means need n ≥ 5, otherwise null. Terciles come from the trade sizes seen so far in the session |
+| `desk` | Once per second | `product`, `model` (primary), `tier` (= `params.risk_tier`), `fills`, `fill_rate_per_min`, `edge_per_fill_bps` (mean 5 s markout), `two_sided_uptime` (share of valid-book time with both quotes live), `fees_bps` (fees / volume), `pnl_per_1m` (total / volume × 1e6), `sharpe_1s` (mean / std of 1-second MTM changes, unannualised), `max_drawdown_usd`, `realized_vol_bps` (std of 1 s mid log-returns over the last 60 s, in bps) |
+| `risk` | On every change, plus once per second | `ts_exch_us`, `release_pos`, `kill`: `{engaged, reason, since_us, by}`, where `by` is `"user"`, `"max_loss"` or null. `products`: per product `{inventory: {per model}, max_position, notional_usd (primary), pnl_min (min total across models at risk_tier), quoting: {bid, ask}, halted: null or "kill"/"feed_gap"/"settle"/"book_invalid"}` |
+| `alert` | Every event-log entry | `ts_exch_us`, `release_pos`, `level` (`"info"`/`"warn"`/`"halt"`), `code`, `product` or null, `message`. Codes: `KILL` (user), `MAX_LOSS` (auto kill), `RESUME`, `LIMIT` (side not quoted: max position), `FEED_GAP` (orders pulled instantly, quoting halted; the instant pull is the labelled exception), `SETTLE` (quoting resumes after snapshot + `settle_s`), `POST_ONLY_REJECT` (an order would have crossed when it went live) |
+
+**Kill state:**
+- KILL halts every product. Resting orders are cancelled with the cancel latency, and can still fill in that window, which `quotes.state = "cancelling"` shows.
+- Max loss triggers when any model's `total` at `risk_tier` falls to −`max_loss_usd` or below (plan rule: minimum across models).
+- **Resume** clears the kill. Quoting restarts at the back of the queue.
+
+**New client → server controls** (replay and live; recorded as timestamped events so a replay reproduces them):
+- `{"type":"control","action":"kill"}`.
+- `{"action":"resume","confirm":true}`. `confirm` must be true, otherwise `MM-API-003`.
+- Reserved for the ticket milestone (not implemented yet; returns `MM-API-005`): `{"action":"order","product","side","order_type":"limit"|"market","price","size"}`, `{"action":"cancel","order_id"}`, `{"action":"cancel_all"}` and `{"action":"params", …}`.
+
+**Determinism.** The bot runs in exchange time, on the release order. The same session with the same params and controls produces identical frames.
+
+**Implemented (backend lane, 2026-12-12, `feat/v2-recorder`).** `python3 -m mmlab serve` now streams v1.1 on replay. Notes for the UI lane, which take precedence over the frozen text where they differ:
+- **Bot on or off.** The bot is **on by default** for any session whose products all have a section in `config/bot.toml` (ETH-USD, SOL-USD, BTC-USD). `?bot=0` turns it off. `hello.bot` is null when it is off.
+- **`hello.bot.params`** is keyed by product: `{"ETH-USD": {quote_size, max_position, order_latency_ms, cancel_latency_ms, max_loss_usd, risk_tier, skew_bps_per_unit, min_half_spread_bps, settle_s}}`. `risk_tier` defaults to `"top"` (see Execution sim: as built).
+- **Frame order within one event:** the v1 frames (`trades` / `book` / `gap` / `status`), then `fill`s, then `quotes` (only when a `book` frame for that product was just sent and our orders or queue changed), then `markout`s, `pnl` (if there were fills), `alert`s, and `risk` (if changed). Once per second of exchange time: `pnl`, `markouts`, `desk` and `risk`.
+- **`fill.mid`** is the latest mid stamped at or before the trade *as known when the fill is sent*. The `pnl` components settle it exactly once its 50 ms bucket closes, so in rare cases they can differ from `fill.mid` by a late, earlier-stamped book update.
+- **`pnl` timing.** Components are evaluated at the last closed 50 ms bucket (`mark_mid`). In every frame, `total[tier]` = Σ `components` − `fees[tier]` (to the 1e-6 rounding of each figure). **The last `pnl` frame of a stream equals `python3 -m mmlab sim <session>` exactly** (tested on both fixtures).
+- **`pnl.models[m].realized`** is per tier: average-cost realized PnL minus fees. `unrealized` is the same for every tier.
+- **`markouts.ci95_bps`** refresh every 10 s of exchange time (each refresh is a 2,000-resample block bootstrap). `mean_bps` and `n` update every second.
+- **`markout` frames** for horizons that never mature (session ended, or the window crossed a gap) are sent with `dropped: true` and null values. Every fill gets exactly one `markout` per horizon.
+- **Seek with the bot** re-runs the bot from the session start up to the target, at about 6,000 events/s without building frames: roughly 1 s per 2 minutes of recording before the target. Kill/resume controls before the target are replayed; any after it are discarded. After a seek, one `quotes` (if any) and one `risk` frame follow the `book` frames.
+- **Controls.** `kill`, and `resume` with `"confirm": true`, are implemented. `resume` without confirm returns `MM-API-003`, and so do `kill`/`resume` on a stream without the bot. `order`, `cancel`, `cancel_all` and `params` return `MM-API-005`.
+
+### Feasibility spike (build step 2): method, results and the headline decision
 `python3 -m mmlab spike <session>` (`mmlab/study/spike.py`) is a deliberately crude, pessimistic paper market maker on real tape. It is not the execution sim.
 - **Quoting:** one lot at the best bid and the best ask. A replacement goes live at decision time + latency (exchange time); until then the stale quote rests.
 - **Fill rule:** fill only on trade-through (a trade printing strictly beyond our price). This is the pessimistic queue bound.
 - **Inventory:** capped at ±5 lots.
 - **PnL:** markouts at 1 / 5 / 30 s, no fees. The breakeven maker fee is the mean 5 s markout.
 
-2-minute smoke result (too few fills to decide anything):
-- Touch size is about 0.05 BTC per side vs 0.22 BTC traded per second, and 31% of trades print through the touch.
-- 5 s markout is −0.37 bps at 50 ms and −0.68 bps at 1000 ms. That is negative and worsening with latency under the pessimistic rule.
+**2-hour result** (session `20261211T202401Z-btc-usd`, exchange time, 9,388 s of valid book):
+- **Tape:** the touch holds ≈ 0.06–0.07 BTC per side vs 0.094 BTC traded per second; 26% of trades print through the touch.
 
-The decision (keep BTC as headline vs. switch the headline to breakeven maker fee vs latency, or move to ETH/SOL) is made on the 2-hour recording with confidence intervals and recorded here.
+| Latency | Fills | Fills/min | 5 s markout, bps [95% CI, 1-min block bootstrap] |
+|---|---|---|---|
+| 50 ms | 3,165 | 20.2 | −0.92 [−1.02, −0.83] |
+| 100 ms | 3,101 | 19.8 | −0.91 [−1.01, −0.81] |
+| 250 ms | 2,722 | 17.4 | −0.89 [−1.00, −0.79] |
+| 500 ms | 2,315 | 14.8 | −0.88 [−0.97, −0.79] |
+| 1000 ms | 1,776 | 11.4 | −0.91 [−1.00, −0.83] |
+
+- **Reading:** under the pessimistic fill-on-trade-through bound, **edge per fill is flat in latency and uniformly negative** (≈ −0.9 bps; the CIs overlap at every point). What latency changes is **fill count**: it falls by 44% from 50 ms to 1 s. The 2-minute smoke trend ("worse with latency") did not hold up.
+- **Caveat:** fill-on-trade-through is adversely selected by construction, since we fill only when the price runs through us. The probabilistic queue model will fill at-price trades too, so its edge can differ. This bounds the pessimistic end only.
+- **Plan rule triggered** ("flat or uniformly negative").
+
+**DECISION (owner, approved 2026-12-12 UTC): headline product and study.**
+- **Headline:** "breakeven maker fee vs latency".
+- **Headline product:** ETH-USD.
+- **Contrast:** BTC-USD, the one-tick market where no retail tier can pay.
+- **Secondary check:** SOL-USD.
+- **Data:** 2-hour ETH-USD and SOL-USD recordings started together at 04:33 UTC, one connection per symbol, with `caffeinate`, then measured with `mmlab measure`.
+- **Spike re-run:** once the three queue models exist, the spike is re-run as the execution sim's pessimistic model.
+- **What follows from it:**
+  - The Terminal's default symbol, and the product the bot quotes, is ETH-USD (supersedes "BTC-USD" in First screen 1B and the watch-only state).
+  - BTC-USD and SOL-USD are quoted by the sim for the study.
+  - The Terminal shows them watch-only until their slice.
+
+**ETH-USD / SOL-USD first look** (5-minute recordings `20261212T005115Z-eth-usd` and `-sol-usd`, recorded at the same time; 0 gaps; same pessimistic spike):
+
+| Product | Median spread, bps (p90) | Trades in 5 min | Trade-through share | 5 s markout @ 50 ms, bps [95% CI] | @ 1000 ms |
+|---|---|---|---|---|---|
+| BTC-USD (2 h) | 0.002 (0.002): 1 tick | 93,852 in 2.6 h | 0.26 | −0.92 [−1.02, −0.83], 3,165 fills | −0.91 [−1.00, −0.83] |
+| ETH-USD | 0.90 (1.31) | 240 | 0.13 | −0.27 [−0.59, +0.13], 20 fills | −0.39 [−0.57, −0.09], 27 fills |
+| SOL-USD | 1.74 (3.48) | 294 | 0.04 | 0.00 [−0.87, +1.74], 4 fills | −0.95 [−1.89, +0.54], 11 fills |
+
+- BTC trades at a one-tick spread, so a quote at the touch earns ≈ 0.001 bps of half-spread against ≈ 0.9 bps of adverse selection. ETH and SOL quote ~450–900× wider in bps, so there is spread to earn.
+- **Not enough to decide anything:** 4–27 fills and CIs that cross zero. What it does show is that ETH/SOL are not ruled out the way BTC is.
+- Decimals for ETH-USD and SOL-USD confirmed at 2/8 (`config/products.toml` now `verified = true`).
+- **To decide the headline product:** a ≥ 2-hour ETH-USD recording (and SOL-USD if one connection per symbol is cheap), then this spike plus the queue-model PnL.
+
+### Headline study: breakeven maker fee vs latency (results)
+`python3 -m mmlab lab <session>`. Execution sim with three queue models, default params (`config/bot.toml`), stored fee table (unverified). **Breakeven maker fee** = gross PnL / traded notional: the maker fee (negative = rebate) at which the run's total PnL is zero.
+
+**BTC-USD, the contrast** (`20261211T202401Z-btc-usd`, 156.5 valid minutes incl. the sleep hole; 0.001 BTC quotes, 0.01 BTC limit):
+
+| Latency | Fills/min (pess · prob · opt) | Breakeven maker fee, bps (pess · **prob** · opt) | 5 s edge, bps, primary [95% CI] |
+|---|---|---|---|
+| 50 ms | 37.1 · 44.6 · 62.0 | -0.31 · **-0.79** · -1.11 | -0.67 [-0.76, -0.58] |
+| 100 ms | 36.4 · 43.8 · 59.6 | -0.29 · **-0.77** · -1.03 | -0.66 [-0.75, -0.57] |
+| 250 ms | 30.5 · 37.6 · 51.8 | -0.29 · **-0.81** · -1.20 | -0.66 [-0.75, -0.57] |
+| 500 ms | 24.9 · 31.5 · 43.5 | -0.58 · **-0.79** · -1.11 | -0.66 [-0.75, -0.57] |
+| 1000 ms | 18.4 · 23.2 · 31.4 | -0.76 · **-0.83** · -1.25 | -0.77 [-0.88, -0.66] |
+
+- **BTC needs a ≈ 0.8 bps maker rebate at every latency.**
+  - The breakeven is flat from 50 ms to 1 s in the primary model (−0.77 to −0.83 bps).
+  - All three models are below zero at every latency.
+  - So it is not a latency problem: one-tick BTC loses to adverse selection whatever the speed.
+- **Latency changes how often you trade, not what each trade is worth:** primary fills fall from 44.6 to 23.2 per minute between 50 ms and 1 s.
+- This confirms the pessimistic-only spike, now with full queue models.
+- At the retail maker fee (50 bps, unverified), the primary run loses $978 in 2.6 hours at 50 ms. At the top tier (0 bps) it loses $15.
+- The band is wide here. The pessimistic model has the *least* negative breakeven, because it fills less and mostly on trade-throughs that are less toxic than front-of-queue fills. This confirms the plan's point that pessimistic is not automatically the low end.
+
+**ETH-USD (headline) and SOL-USD (secondary):** pending the 2-hour recordings started 04:33 UTC.
 
 ### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
 Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.
@@ -168,6 +295,56 @@ Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutor
 The UI band is the **min … max PnL across the three models**, each end labelled with the model that produced it (pessimistic is not assumed to be the low end: fewer fills can mean less adverse selection). The headline number is the probabilistic (primary) model. Every displayed number names its model.
 
 **Which model drives the bot.** The primary (probabilistic) model is the only one that drives state: its fills set inventory, the quote skew, the inventory gauge, max-position limits and manual-order fills. The pessimistic and optimistic models run as **shadow books**: they receive exactly the same quote, cancel and manual-order events as the primary and compute their own fills, inventory and PnL, but never feed back into quoting. The band therefore answers "same decisions, different fill assumptions". The max-loss limit and kill switch trigger on the **minimum PnL across all three models**, and on primary inventory for position limits. Shadow books may exceed the position limit when their fills diverge; their inventories are shown next to the primary's so this is visible.
+
+### Execution sim: as built (backend lane, 2026-12-12)
+**Where it lives.**
+- `mmlab/engine/execution.py`: orders, latency, the three queue models and fills.
+- `mmlab/engine/bot.py`: strategy, per-model ledgers, limits, kill switch and gap policy.
+- Parameters are in `config/bot.toml`, per product. A run records the parameters it used.
+- Tests are in `tests/test_execution.py` and run on the real BTC 2-minute and ETH 5-minute fixtures. The ETH fixture is `fixtures/sessions/eth-usd-5m`, recorded 2026-12-12, 812 KB.
+
+**Defaults** (from the recordings):
+
+| Product | Quote size | Max position | Inventory skew |
+|---|---|---|---|
+| ETH-USD | 0.05 ETH (≈ 2% of the median 2.3 ETH touch) | 0.5 ETH | 1 bps per ETH |
+| SOL-USD | 1 SOL | 10 SOL | — |
+| BTC-USD | 0.001 BTC | 0.01 BTC | — |
+
+- Order and cancel latency are 100 ms each. Max loss is $50.
+- `risk_tier = "top"`. Measured at retail fees, the 50 bps maker fee is about 55× ETH's 0.9 bps spread, so the max-loss kill would fire on fees alone. Retail PnL is still computed and shown for every run.
+- **Fees:** the session's stored fee table (record time). `verified = false` until the owner supplies the real tier. An explicit `--fee-table` override is labelled as such.
+
+**Behaviour decided while building** (each has a test):
+- **Late trades never move our queue.** A trade stamped before our order went live never touches our queue. Trades arrive about 25 ms after the book, so the visible size we joined behind already reflects them.
+- **In-flight cancels.** An order cancelled while still in flight still rests from when it reaches the exchange until the cancel reaches it, and can fill in that window.
+- **Trade credit.** Trade size at a price is credited for matching even when we have no order there. A later drop at that price within 100 ms is then not mistaken for a cancel.
+- **Model ordering.** For every order at every event, queue ahead and remaining size satisfy optimistic ≤ probabilistic ≤ pessimistic. The probabilistic cut is capped at the cancel size, and late-match undos round so the order holds. This is checked after every event of both real fixtures.
+- **Shadow copies.** A shadow model's copy of an order ends when the primary's copy ends. The bot's decisions follow the primary.
+- **Strategy (v0).** It joins the touch and never improves it. Inventory skew backs off the side that would grow inventory. Quote size is capped so that inventory plus every open order on that side (including ones still cancelling) stays within max position.
+- **Speed.** About 6,400 events/s: 5 minutes of ETH takes 0.7 s, 2 hours about 20 s.
+
+### Time-based analysis: as built (backend lane, 2026-12-12)
+**Where it lives.**
+- `mmlab/study/pnl.py`; tests in `tests/test_pnl.py`, on both real fixtures.
+- `python3 -m mmlab sim <session> [--latency-ms N] [--fee-table F] [--json]` runs one session and prints the full report.
+- `python3 -m mmlab lab <session> [--latency-ms …]` runs the headline grid. For each latency and queue model it reports fills, fills per minute, **breakeven maker fee (bps) = gross PnL / traded notional**, and 5 s edge with a 95% CI (1-minute block bootstrap).
+
+**Exact.**
+- Money is integer half-tick × size unit until printed.
+- Per model, **total[tier] = spread capture + adverse selection + later drift + gap drift + bucketing − fees[tier]** holds with zero error, and equals the ledger's cash + inventory × final mid − fees. This is tested on every model and tier, including a spliced feed gap.
+
+**Decisions made while building:**
+- **Mid at fill.** It is the last level-2 mid stamped at or before the trade's exchange time, not the book at the moment the print is released. Trades reach us about 25 ms after the book, so the released book has usually moved already. Using it would show a maker joining the touch with *negative* spread capture: −$0.005 vs +$0.043 on the ETH fixture. That move now sits in **bucketing**, the gap between the exact mid and the 50 ms bucket mid, and in adverse selection.
+- **Gap jumps.** A gap jump is the mid move from the last mid before a feed gap to the first mid after the resnapshot. It goes entirely to gap drift (inventory is constant across a gap because orders are pulled). Markouts whose window contains one are dropped and counted.
+- **Desk metrics** are per model and per fee tier:
+  - MTM is sampled each second of exchange time.
+  - Sharpe = mean / std of 1-second MTM changes, unannualised.
+  - Max drawdown is measured from the running peak (starting at 0).
+  - Fees in bps = fees / volume.
+  - PnL per $1M traded.
+  - Two-sided uptime = time with both primary quotes live / valid-book time.
+- **Markout groups.** They use aggressor trade-size terciles from the session's own trades. Means are shown only for n ≥ 5.
 
 ### PnL identity with fees
 - Each fill records `fee = notional × fee_rate(tier, maker/taker)`; a maker rebate is a negative fee. Fees are subtracted from cash at fill time.
@@ -263,7 +440,7 @@ Meaning never relies on colour alone: signs and side labels carry it too, which 
 - **Terminal:** the Live panels below, with a LIVE/REPLAY source switch and a scrubber in REPLAY. **Me vs Bot** is a REPLAY mode, not a tab.
 - **Lab:** Latency study, Headlines study and calibration results.
 - **⌘K palette:** saved Queries first, then Ask (when it ships).
-**First screen and hosting (design review 1B, approved 2026-12-11):** this is a working paper-trading product, not a demo. It opens on the **Terminal in LIVE**, with the bot quoting and paper-filling BTC-USD against the real Coinbase book. The hosted copy runs live on a small always-on server using the public Coinbase feed (no key; a few $/month). If the feed is unreachable, it falls back to the latest recording with the **REPLAY** badge, never labelled LIVE. This supersedes "the hosted demo must work with no live feed": the replay fallback keeps that guarantee. Lab holds the latency study as a product feature.
+**First screen and hosting (design review 1B, approved 2026-12-11):** this is a working paper-trading product, not a demo. It opens on the **Terminal in LIVE**, with the bot quoting and paper-filling ETH-USD (headline decision, 2026-12-12) against the real Coinbase book. The hosted copy runs live on a small always-on server using the public Coinbase feed (no key; a few $/month). If the feed is unreachable, it falls back to the latest recording with the **REPLAY** badge, never labelled LIVE. This supersedes "the hosted demo must work with no live feed": the replay fallback keeps that guarantee. Lab holds the latency study as a product feature.
 Tab names used elsewhere in this doc (Live, Replay, Latency Lab, Headlines, Me vs Bot, Risk, Queries) now refer to these locations.
 
 **Terminal layout (design review 1C, approved 2026-12-11):** chart-anchored grid, desktop minimum 1440 px wide with a 1280 px fallback.
@@ -325,7 +502,7 @@ States to design: connecting, live, feed gap / resnapshot, market closed (SPY), 
 | No recording yet / replay loading | Replay picker: "No recordings — run `mmlab record`"; loading shows a progress bar plus the session name |
 | Lab not computed | "Run `mmlab lab` to compute the latency study (~N min)" plus the last result's date if any |
 | Calibration inconclusive / failing | Amber / red badge on every PnL band, linking to the calibration result |
-| Watch-only symbol (ETH/SOL before their slice; design review 2B) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes BTC"; PnL and markout panels say "bot not quoting this symbol" |
+| Watch-only symbol (BTC/SOL before their slice; design review 2B; headline decision 2026-12-12) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes ETH"; PnL and markout panels say "bot not quoting this symbol" |
 | Market closed (SPY, Headlines slice) | SPY row greyed with "market closed — next open <time>" |
 
 ### Scope: core vs next slices

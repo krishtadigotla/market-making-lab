@@ -3,8 +3,8 @@
 # loudly (MM-BOOK-002), never rounded.
 #
 # BTC-USD: measured on sessions/20261211T202059Z-btc-usd (max 2 price decimals, 8 size decimals).
-# ETH-USD, SOL-USD: assumed equal to BTC-USD until a recording confirms it; a wrong assumption
-# fails at parse time rather than corrupting the book.
+# ETH-USD, SOL-USD: measured on sessions/20261212T005115Z-{eth,sol}-usd (5-minute recordings,
+# max 2 price decimals, 8 size decimals in every level2 update and trade).
 
 [BTC-USD]
 price_decimals = 2
@@ -14,9 +14,9 @@ verified = true
 [ETH-USD]
 price_decimals = 2
 size_decimals = 8
-verified = false
+verified = true
 
 [SOL-USD]
 price_decimals = 2
 size_decimals = 8
-verified = false
+verified = true
