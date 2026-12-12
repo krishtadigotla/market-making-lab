@@ -224,8 +224,8 @@ def test_unknown_session_gets_error_frame(client):
         assert f["type"] == "error" and f["code"] == "MM-API-001"
 
 
-def test_live_mode_is_reported_not_faked(client):
-    with client.websocket_connect("/api/stream?mode=live") as ws:
+def test_live_mode_refuses_an_unknown_product(client):
+    with client.websocket_connect("/api/stream?mode=live&product=DOGE-USD") as ws:
         assert ws.receive_json()["code"] == "MM-API-002"
 
 

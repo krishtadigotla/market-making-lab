@@ -98,7 +98,15 @@ async def record(
     queue_max: int = 10_000,
     flush_every_s: float = 5.0,
     fee_table: dict | None = None,
+    on_record: Callable[[dict], None] | None = None,
+    hooks: dict | None = None,
 ) -> RecordResult:
+    """Record the public feed to ``out_dir/<session_id>``.
+
+    ``on_record`` (live mode) receives every record, with its ``pos``, in write order, after it is
+    queued for disk. ``hooks`` is filled with ``hooks["marker"]``: an async function that writes a
+    marker record (e.g. ``{"marker": "control", "action": "kill"}``) into the same ordered stream,
+    so a replay of the session reproduces it at the same release position."""
     stop = stop or asyncio.Event()
     started_ns = clock_ns()
     sid = session_id or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(started_ns / 1e9)) + "-" + "-".join(products).lower()
@@ -123,7 +131,10 @@ async def record(
     gaps: list[dict] = []
     stats = {"connections": 0, "gaps": 0, "disconnects": 0, "backpressure_waits": 0}
 
+    next_pos = 0
+
     async def put(rec: dict) -> None:
+        nonlocal next_pos
         if disk.error:
             raise disk.error
         try:
@@ -131,6 +142,15 @@ async def record(
         except queue.Full:
             stats["backpressure_waits"] += 1
             await asyncio.to_thread(disk.q.put, rec)
+        pos = next_pos  # the single disk writer assigns positions in queue order
+        next_pos += 1
+        if on_record is not None:
+            on_record({"pos": pos, **rec})
+
+    if hooks is not None:
+        async def marker(fields: dict) -> None:
+            await put({"conn": max(conn, 0), "recv_ns": clock_ns(), **fields})
+        hooks["marker"] = marker
 
     def note_gap(entry: dict) -> None:
         stats["gaps"] += 1

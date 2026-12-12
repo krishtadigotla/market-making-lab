@@ -99,7 +99,7 @@ This is a frozen contract. A change bumps `v` and is written here first. Everyth
 
 **Transport.** HTTP + one WebSocket, served by `python -m mmlab serve` (default `http://127.0.0.1:8765`):
 - `GET /api/sessions` returns a JSON array, newest first. Each item: `{id, products, status, started_us, ended_us, duration_s, records, gaps}`.
-- `WS /api/stream?session=<id>&speed=<x>` replays that session; `speed` defaults to 1 and is clamped to 0.25–64. `WS /api/stream?mode=live` is reserved for the live source.
+- `WS /api/stream?session=<id>&speed=<x>` replays that session; `speed` defaults to 1 and is clamped to 0.25–64. `WS /api/stream?mode=live[&product=ETH-USD][&bot=0]` is the live source (see "LIVE mode" below).
 
 **Numbers.**
 - Prices and sizes are **decimal strings** (`"46471.13"`, `"0.00061227"`). They are exact, so the UI must not do float arithmetic on them for display.
@@ -189,6 +189,29 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 - **`markout` frames** for horizons that never mature (session ended, or the window crossed a gap) are sent with `dropped: true` and null values. Every fill gets exactly one `markout` per horizon.
 - **Seek with the bot** re-runs the bot from the session start up to the target, at about 6,000 events/s without building frames: roughly 1 s per 2 minutes of recording before the target. Kill/resume controls before the target are replayed; any after it are discarded. After a seek, one `quotes` (if any) and one `risk` frame follow the `book` frames.
 - **Controls.** `kill`, and `resume` with `"confirm": true`, are implemented. `resume` without confirm returns `MM-API-003`, and so do `kill`/`resume` on a stream without the bot. `order`, `cancel`, `cancel_all` and `params` return `MM-API-005`.
+
+### LIVE mode: as built (backend lane, 2026-12-12)
+`WS /api/stream?mode=live` (default product ETH-USD; `product=A,B` for several; `bot=0` to watch without the bot) runs the paper bot on the **live Coinbase public feed**, through the same `FrameBuilder` + `BotFrames` as replay. **Paper only: mmlab has no order-sending code. The only frames sent to Coinbase are the public channel subscriptions (tested).**
+
+**How it works.**
+- **One hub per product set**, shared by every connected client. It runs the recorder, so **every live session is also a recording** (`sessions/<UTC>-live-<products>/`), with the recorder's reconnects, sequence-gap resnapshots and backpressure.
+- Each record goes, in write order, through the same `events_from_record` as a replay.
+- **Live = replay.** The frames a live client receives equal a replay of the session it recorded. This is tested with a socket that plays the real ETH recording verbatim.
+
+**Controls.**
+- `kill` and `resume` (`"confirm": true`) are written into the recording as `control` markers. They take effect when the marker comes back through the ordered stream, so a replay of the recording reproduces them at the same `release_pos`.
+- A kill from any client applies to the shared bot. Today that means anyone who can reach the local server. Owner login and per-visitor sandboxes for the hosted copy belong to the eng lane (design 3C).
+- `play`/`pause`/`speed`/`seek` return `MM-API-003` (replay-only). Ticket controls return `MM-API-005`.
+
+**For the UI.**
+- `hello.mode` is `"live"`, and `hello.session.status` is `"recording"`.
+- A client joining mid-session gets: `hello`, `status`, one `book` per product, then the bot's current `quotes` / `risk` / `pnl` / `markouts` / `desk`, then every frame from then on.
+- **`status.feed`:** `connecting` until the first snapshot, then `live`. It shows `gap` after a sequence gap or disconnect (until the resnapshot), `stale` when nothing has arrived for more than 2 s, and `ended` when the hub stops.
+- `status.latency_ms` = receive time − exchange time of the latest book/trade event. It includes clock offset.
+- A client more than 20,000 frames behind is dropped with `MM-API-006`, so one slow tab never slows the bot.
+- When the hub stops (60 s after the last client leaves), it sends the final `pnl`/`markouts`/`desk`/`risk` frames and `status: ended`. The recording is finalized (`status: interrupted`, meaning stopped on purpose) and appears in `GET /api/sessions`.
+
+**Smoke test on the real feed** (2026-12-12 05:44 UTC, ETH-USD, 20 s): `connecting` → `live`, feed latency 23–43 ms, 232 `book` and 127 `quotes` frames, 1 primary paper fill, session recorded and finalized.
 
 ### Feasibility spike (build step 2): method, results and the headline decision
 `python3 -m mmlab spike <session>` (`mmlab/study/spike.py`) is a deliberately crude, pessimistic paper market maker on real tape. It is not the execution sim.

@@ -74,8 +74,23 @@ async def ensure_index(path: Path) -> None:
         _INDEXING.discard(path)
 
 
-def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
+DEFAULT_LIVE_PRODUCT = "ETH-USD"  # headline decision 2026-12-12
+
+
+def make_live_bot(products: list[str]) -> BotFrames | None:
+    from mmlab.engine.bot import BotConfigError, Desk, load_fee_table, load_params
+
+    try:
+        return BotFrames(Desk({p: load_params(p) for p in products}, load_fee_table()))
+    except BotConfigError:
+        return None
+
+
+def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_idle_s: float = 60.0) -> FastAPI:
+    from .live import LiveHub
+
     root = Path(sessions_dir).resolve()
+    hubs: dict[tuple, LiveHub] = {}
     app = FastAPI(title="mmlab", version=str(STREAM_VERSION))
     app.add_middleware(
         CORSMiddleware,
@@ -90,12 +105,31 @@ def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
 
     @app.websocket("/api/stream")
     async def stream(ws: WebSocket, session: str | None = None, speed: float = 1.0, mode: str = "replay",
-                     bot: int = 1):
+                     bot: int = 1, product: str | None = None):
         await ws.accept()
         if mode == "live":
-            await ws.send_json(error_frame("MM-API-002", "live mode is not available yet",
-                                           "use ?session=<id> to replay a recording"))
-            await ws.close()
+            from mmlab.feed.products import scale_for
+
+            products = tuple(sorted((product or DEFAULT_LIVE_PRODUCT).split(",")))
+            try:
+                for p in products:
+                    scale_for(p)
+            except Exception:
+                await ws.send_json(error_frame("MM-API-002", f"live mode does not support {product!r}",
+                                               "use a product listed in config/products.toml, e.g. ETH-USD"))
+                await ws.close()
+                return
+            hub = hubs.get(products)
+            if hub is None or not hub.running:
+                kwargs = {"connect": live_connect} if live_connect is not None else {}
+                hub = LiveHub(list(products), root, make_live_bot if bot else (lambda ps: None),
+                              idle_s=live_idle_s, **kwargs)
+                hubs[products] = hub
+                hub.start()
+            try:
+                await live_stream(ws, hub)
+            except WebSocketDisconnect:
+                pass
             return
         known = {s["id"]: s for s in list_sessions(root)}
         if session not in known:
@@ -109,7 +143,64 @@ def create_app(sessions_dir: str | Path = "sessions") -> FastAPI:
         except WebSocketDisconnect:
             pass
 
+    app.state.hubs = hubs
     return app
+
+
+async def live_stream(ws: WebSocket, hub) -> None:
+    """One client of a live hub: frames out, kill/resume in."""
+    q = hub.join()
+
+    async def controls():
+        while True:
+            text = await ws.receive_text()
+            try:
+                msg = json.loads(text)
+            except json.JSONDecodeError:
+                await ws.send_json(error_frame("MM-API-003", "control frame is not JSON", 'send {"type":"control",...}'))
+                continue
+            if msg.get("type") != "control":
+                continue
+            action = msg.get("action")
+            if action in ("kill", "resume"):
+                if hub.bf is None:
+                    await ws.send_json(error_frame("MM-API-003", f"{action}: this stream has no bot",
+                                                   "open the live stream with bot=1"))
+                elif action == "resume" and msg.get("confirm") is not True:
+                    await ws.send_json(error_frame("MM-API-003", "resume needs confirmation",
+                                                   'send {"type":"control","action":"resume","confirm":true}'))
+                else:
+                    try:
+                        await hub.control(action)
+                    except RuntimeError as e:
+                        await ws.send_json(error_frame("MM-API-003", str(e), "retry once the feed shows live"))
+            elif action in ("play", "pause", "speed", "seek"):
+                await ws.send_json(error_frame("MM-API-003", f"{action} is replay-only",
+                                               "open a recording with ?session=<id> to scrub"))
+            elif action in ("order", "cancel", "cancel_all", "params"):
+                await ws.send_json(error_frame("MM-API-005", f"{action} is reserved for the paper-ticket milestone",
+                                               "see stream format v1.1 in the v2 plan"))
+            else:
+                await ws.send_json(error_frame("MM-API-003", f"unknown control action {action!r}", "use kill or resume"))
+
+    reader = asyncio.create_task(controls())
+    try:
+        while True:
+            try:
+                f = await asyncio.wait_for(q.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                if q not in hub.clients and q.empty():
+                    await ws.send_json(error_frame("MM-API-006", "this client fell too far behind the live feed",
+                                                   "reconnect; the stream resumes from the current state"))
+                    await ws.close()
+                    return
+                continue
+            await ws.send_json(f)
+            if f["type"] == "status" and f["feed"] == "ended":
+                return
+    finally:
+        reader.cancel()
+        hub.leave(q)
 
 
 def make_bot(path: Path, products: list[str]) -> BotFrames | None:

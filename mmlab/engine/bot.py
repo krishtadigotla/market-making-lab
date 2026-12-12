@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 
-from mmlab.feed.events import BookSnapshot, BookUpdate, FeedGap, Heartbeat, Trades, replay_events
+from mmlab.feed.events import BookSnapshot, BookUpdate, Control, FeedGap, Heartbeat, Trades, replay_events
 from mmlab.feed.products import Scale, scale_for, to_fixed
 from mmlab.feed.session import read_meta
 
@@ -238,6 +238,9 @@ class Desk:
         if isinstance(ev, Heartbeat):
             return []
         self.pos = ev.pos
+        if isinstance(ev, Control):  # recorded in live mode; replays identically
+            self.control({"action": ev.action})
+            return []
         if isinstance(ev, FeedGap):
             for st in self.products.values():
                 st.engine.on_gap(ev)

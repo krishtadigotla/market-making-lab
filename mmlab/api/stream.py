@@ -32,6 +32,7 @@ class FrameBuilder:
     last_pos: int = -1
     last_ts_exch_ns: int | None = None
     feed: str = "replay"
+    source: str = "replay"  # what feed returns to after a gap: "replay" or "live"
 
     def _bucket_of(self, ts_ns: int) -> int:
         return ts_ns // (self.conflation_ms * 1_000_000)
@@ -53,8 +54,8 @@ class FrameBuilder:
 
         if isinstance(ev, BookSnapshot):
             self.book(ev.product).apply_snapshot(ev.bids, ev.asks, ev.ts_exch_ns, ev.pos)
-            if self.feed == "gap":
-                self.feed = "replay"
+            if self.feed in ("gap", "connecting"):
+                self.feed = self.source
                 out.append(self.status_frame())
             self._mark(ev.product, ev.ts_exch_ns)
         elif isinstance(ev, BookUpdate):
