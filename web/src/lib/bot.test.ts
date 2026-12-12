@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pnlIdentity, queueRange, sumDec, type FillFrame, type ModelPnl, type PnlFrame, type QuotesFrame, type RiskFrame } from './bot';
+import { pendingNote, pnlIdentity, queueRange, sumDec, type FillFrame, type ModelPnl, type PnlFrame, type QuotesFrame, type RiskFrame } from './bot';
 import { ladderRows } from './ladder';
 import { StreamModel, type BookFrame, type Frame, type Hello } from './stream';
 
@@ -111,8 +111,30 @@ describe('StreamModel with the bot (v1.1)', () => {
     m.apply(fill(10, 1)); m.apply(pnlFrame(10));
     m.seek(5000);
     m.apply(fill(12, 2)); m.apply(pnlFrame(12)); // sent before the server saw the seek
-    expect(m.bot.fills.map((f) => f.fill_id)).toEqual([1]);
+    expect(m.bot.fills).toEqual([]); // a forward seek clears past fills; the stale one is not applied
     expect(m.bot.pnl['ETH-USD']?.release_pos).toBe(10); // kept until the answer replaces it; the stale one is not applied
+  });
+
+  it('a forward seek clears Our fills and their markouts; a backward seek keeps the fills before the target (QA run 2, ISSUE-005)', () => {
+    const m = new StreamModel();
+    m.apply(fill(10, 1)); m.apply(fill(20, 2));
+    m.apply({ v: 1, type: 'markout', product: 'ETH-USD', release_pos: 25, fill_id: 1, model: 'probabilistic', horizon_s: 1, mid: '1', markout_usd: '0', markout_bps: 0, dropped: false });
+    m.seek(5000);
+    expect(m.bot.fills).toEqual([]);
+    expect(m.bot.markouts.size).toBe(0);
+    m.apply(fill(4999, 3)); // the stream after the seek's answer
+    expect(m.bot.fills.map((f) => f.fill_id)).toEqual([3]);
+    const b = new StreamModel();
+    b.apply(fill(10, 1)); b.apply(fill(20, 2));
+    b.seek(15);
+    expect(b.bot.fills.map((f) => f.fill_id)).toEqual([1]);
+  });
+
+  it('the later-drift pending note is a short row of its own, not part of the label (QA run 2, ISSUE-004)', () => {
+    expect(pendingNote(0, 1)).toBeNull();
+    expect(pendingNote(null, 1)).toBeNull();
+    expect(pendingNote(1, 1)).toBe('↳ holds 1 fill < 1 s');
+    expect(pendingNote(12, 1)).toBe('↳ holds 12 fills < 1 s');
   });
 
   it('a forward seek leaves a hole in our quote line', () => {

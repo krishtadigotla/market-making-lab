@@ -73,3 +73,7 @@ export const PAPER = {
   keysKill: 'KILL paper bot: halt every product, no confirmation',
   keysOrders: 'Manual paper orders: ticket milestone (server: MM-API-005)',
 } as const;
+
+/** Lab tab until its view is built. The engine and the study runner exist; only the in-app view does not. */
+export const LAB_PLACEHOLDER =
+  'The latency study runs from the command line for now: python3 -m mmlab lab sessions/<id> prints the breakeven maker fee and the 5 s edge per fill for each queue model and latency, and which fee tiers break even. The results are in the README research note. This tab will chart the same grid.';

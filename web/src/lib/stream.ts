@@ -183,7 +183,9 @@ export class StreamModel {
   seek(target: number): void {
     const keep = <T extends { pos: number }>(a: T[]) => a.filter((x) => x.pos < target);
     const forward = target > this.pos + 1;
-    this.trades = keep(this.trades);
+    // A forward jump skips everything between here and the target, and the server restates only the current
+    // state (book, quotes, pnl, risk, desk), not past trades or fills: older rows would sit above a hole, so clear them.
+    this.trades = forward ? [] : keep(this.trades);
     this.bot.seek(target, forward);
     this.series = keep(this.series);
     this.gaps = keep(this.gaps);

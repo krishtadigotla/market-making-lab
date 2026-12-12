@@ -24,3 +24,16 @@ describe('status strip keeps KILL whole at narrow desk widths', () => {
     expect(css).toMatch(/@media \(max-width: 1439px\) \{ \.strip \{ gap: 10px; \} \}/);
   });
 });
+
+describe('top bar keeps ⌘K and ? on screen at 1280 px in LIVE (QA run 2, ISSUE-003)', () => {
+  it('top bar items do not shrink; the recording path gives way with an ellipsis', () => {
+    expect(rule('.top > *')).toMatch(/flex-shrink:\s*0/);
+    const r = rule('.top .rec-path');
+    expect(r).toMatch(/flex-shrink:\s*1/);
+    expect(r).toMatch(/min-width:\s*0/);
+    expect(r).toMatch(/text-overflow:\s*ellipsis/);
+  });
+  it('the latency source note hides below 1440 px', () => {
+    expect(css).toMatch(/@media \(max-width: 1439px\) \{ \.top \.lat-src \{ display: none; \} \}/);
+  });
+});

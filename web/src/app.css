@@ -30,6 +30,11 @@ kbd.off { opacity: .6; }
 .app > main.grid { grid-row: 3; } .app > .tl-row { grid-row: 4; } .app > .tapes { grid-row: 5; }
 .app > main.center, .app > main.lab { grid-row: 3 / -1; }
 .top { display: flex; align-items: center; gap: 12px; padding: 0 8px; background: var(--ground); white-space: nowrap; }
+/* ⌘K and ? never leave the screen: in LIVE the recording path gives way first (it is also in the event log) */
+.top > * { flex-shrink: 0; }
+.top .spacer { flex: 1 1 0; min-width: 0; }
+.top .rec-path { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1439px) { .top .lat-src { display: none; } }
 .wordmark { font-weight: 600; letter-spacing: .02em; }
 .seg { display: inline-flex; border: 1px solid var(--hairline); border-radius: var(--radius); }
 .seg button { border: 0; height: 20px; border-radius: 0; color: var(--muted); }
