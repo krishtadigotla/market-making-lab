@@ -72,4 +72,39 @@
 - **Context:** The study ships first as static charts plus a README note (gate d2a). The Lab UI comes after the terminal. Use DESIGN.md tokens.
 - **Depends on:** the offline Latency Lab results existing.
 
+### Live-hosting slice gate (v2, from eng check 2026-12-12)
+- **What:** before building live hosting (design 1B/3C: LIVE first screen, visitor sandboxes, owner login), re-check decisions R1–R5 in `docs/designs/v2-eng-check.md` against the built exec sim and live source. Then resolve outside-voice findings 2, 4, 5, 10, 11, 12, 14, 15 and 18 with /plan-eng-review.
+- **Why:** live hosting was deferred (D10). The known problems only show against real code:
+  - same-socket midnight rotation has no book snapshot;
+  - `record()` has no event output for an engine;
+  - the bot-state checkpoint is incomplete;
+  - the sandbox IPC is unspecified.
+- **Pros:** the slice is designed against real code. **Cons:** one more review round.
+- **Context:** start with outside #4 and #5 (refactor the recorder into a feed source that both the recorder and the engine consume).
+- **Depends on:** gate d2a steps 4 (exec sim) and 8 (live event source).
+
+### Fold eng-check decisions into the v2 plan (v2 doc debt)
+- **What:** update `docs/designs/market-making-lab-v2.md`:
+  - step 10 is a replay-only host (D10), with live hosting as a later slice;
+  - fix the stale lines plan:266, :358, :632, :809 and :1112;
+  - link `docs/designs/v2-eng-check.md`.
+- **Why:** the plan still describes a LIVE-first hosted step 10, so an implementer reading only the plan builds the wrong thing.
+- **Pros:** one source of truth. **Cons:** none beyond the edit itself.
+- **Context:** the eng check was told not to edit the plan; this needs the owner's go-ahead.
+- **Depends on:** nothing.
+
+### Public framing of the bot's PnL (v2 design)
+- **What:** decide how the public host presents a bot whose PnL is likely negative at retail fees: the default fee tier shown, the headline copy, and whether the Lab finding (breakeven maker fee vs latency) frames the Terminal.
+- **Why:** the 2-hour spike records a flat, uniformly negative edge (`feat/v2-recorder` 391237e). A losing bot with no framing reads as a failed project.
+- **Pros:** the first impression matches the research result. **Cons:** a design round.
+- **Context:** run /plan-design-review on the replay host's first screen.
+- **Depends on:** the headline decision from the feasibility spike.
+
+### Daily recording rotation on the live host (v2, deferred)
+- **What:** R1 in `docs/designs/v2-eng-check.md`: rotate at 00:00 UTC with a full-book checkpoint and a bot-state checkpoint per session, keep 14 days with pins, and mark crashed sessions `crashed`.
+- **Why:** an always-on recorder otherwise fills the disk and stops after ~121 s of failed reconnects.
+- **Pros:** replayable daily units. **Cons:** needs a synthesized snapshot record (session `schema_version` bump), per outside finding #4.
+- **Context:** owner deferred it on 2026-12-12; the replay-only host does not record.
+- **Depends on:** the live-hosting slice gate above.
+
 ## Completed

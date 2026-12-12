@@ -1,0 +1,12 @@
+# Build-context filter for deploy/Dockerfile (BuildKit reads <Dockerfile>.dockerignore).
+.git
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+web/dist
+sessions
+**/checkpoints
+**/checkpoints.tmp
+.env
+.env.*
+.gstack

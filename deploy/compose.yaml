@@ -1,0 +1,59 @@
+# Replay-only public host (docs/designs/v2-eng-check.md: D7, D10–D14).
+#   MMLAB_DOMAIN=lab.example.com docker compose -f deploy/compose.yaml up -d --build
+# Without MMLAB_DOMAIN, Caddy serves https://localhost with its own local CA (for testing).
+
+name: mmlab
+
+x-logging: &logging           # D14: bounded logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: app
+    restart: unless-stopped
+    # D11: binds 0.0.0.0 on the private network below; no port is published to the host.
+    # D12: X-Forwarded-For is trusted only from caddy's fixed address (172.30.0.2).
+    volumes:
+      - sessions:/data/sessions
+    networks:
+      mmlab:
+        ipv4_address: 172.30.0.3
+    logging: *logging
+
+  caddy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: caddy
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      MMLAB_DOMAIN: ${MMLAB_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      mmlab:
+        ipv4_address: 172.30.0.2
+    logging: *logging
+
+networks:
+  mmlab:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  sessions:       # recordings; seeded from fixtures/sessions on first start
+  caddy_data:     # TLS certificates
+  caddy_config:
