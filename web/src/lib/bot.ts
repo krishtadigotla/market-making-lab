@@ -57,6 +57,14 @@ export const sign = (s: string | null | undefined): -1 | 0 | 1 => (!s ? 0 : s.st
  * The pnl frame's identity: total[tier] = Σ components − fees[tier]. Each figure is rounded to
  * 1e-6 on the server, so up to one rounding unit per figure (6) is allowed.
  */
+/**
+ * The note under "later drift" while some fills are younger than the adverse-selection horizon. It is its own
+ * table row: inside the label it widened the PnL components table past the rail at 1280 px and clipped the USD column.
+ */
+export function pendingNote(pending: number | null | undefined, horizonS: number): string | null {
+  return pending ? `↳ holds ${pending} fill${pending === 1 ? '' : 's'} < ${horizonS} s` : null;
+}
+
 export function pnlIdentity(m: ModelPnl, tier: string): { sum: string; total: string; ok: boolean } {
   const c = m.components;
   const sum = sumDec([c.spread_capture, c.adverse_selection, c.later_drift, c.gap_drift, c.bucketing, '-' + m.fees[tier]].map((s) => s.replace(/^--/, '')));
@@ -127,7 +135,8 @@ export class BotState {
   /** Drop everything at or after `target` (it streams again after the seek). */
   seek(target: number, forward = false): void {
     this.rev++;
-    this.fills = this.fills.filter((x) => x.release_pos < target);
+    this.fills = forward ? [] : this.fills.filter((x) => x.release_pos < target); // forward: see StreamModel.seek
+    if (forward) this.markouts.clear();
     for (const [k, r] of this.markouts) {
       for (const h of Object.keys(r)) if (r[+h].release_pos >= target) delete r[+h];
       if (!Object.keys(r).length) this.markouts.delete(k);

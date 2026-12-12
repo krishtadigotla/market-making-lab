@@ -89,6 +89,18 @@ describe('StreamModel', () => {
     expect(m.book?.release_pos).toBe(98_755);
   });
 
+  it('a forward seek clears Time & sales; a backward seek keeps the trades before the target (QA run 2, ISSUE-005)', () => {
+    const tr = (pos: number, id: string) => ({ v: 1 as const, type: 'trades' as const, product: 'BTC-USD', release_pos: pos, ts_exch_us: T0, trades: [{ id, ts_exch_us: T0, price: '100.10', size: '0.1', aggressor: 'buy' as const }] });
+    const m = new StreamModel();
+    m.apply(book(5, [['100.00', '1']], [['100.10', '1']])); m.apply(tr(6, 'a')); m.apply(tr(8, 'b'));
+    m.seek(5000);
+    expect(m.trades).toEqual([]);
+    const b = new StreamModel();
+    b.apply(book(5, [['100.00', '1']], [['100.10', '1']])); b.apply(tr(6, 'a')); b.apply(tr(8, 'b'));
+    b.seek(7);
+    expect(b.trades.map((t) => t.id)).toEqual(['a']);
+  });
+
   it('a forward seek to the very end accepts an answer a few records short of the target (trailing markers)', () => {
     const m = new StreamModel();
     m.apply(book(40, [['100.00', '1']], [['100.10', '1']]));

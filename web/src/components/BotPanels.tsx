@@ -1,7 +1,7 @@
 // Bot panels from stream format v1.1 frames. Every figure is the server's decimal string or
 // rounded number, shown as sent; the only UI computation is the exact PnL identity check.
-import { memo } from 'react';
-import { pnlIdentity, sign, type BotHello, type BotState, type FillFrame, type MarkoutFrame, type Model, type ModelPnl } from '../lib/bot';
+import { Fragment, memo } from 'react';
+import { pendingNote, pnlIdentity, sign, type BotHello, type BotState, type FillFrame, type MarkoutFrame, type Model, type ModelPnl } from '../lib/bot';
 import { group, padTo } from '../lib/decimal';
 import { utc } from '../lib/format';
 
@@ -49,7 +49,12 @@ export const PnlPanel = memo(function PnlPanel({ bot, st, product, tier }: { rev
           <thead><tr><th className="l">Primary, fee-free components</th><th>USD</th></tr></thead>
           <tbody>
             {(['spread_capture', 'adverse_selection', 'later_drift', 'gap_drift', 'bucketing'] as const).map((k) => (
-              <tr key={k}><td className="l">{k.replace('_', ' ')}{k === 'later_drift' && p.adverse_pending ? ` (holds ${p.adverse_pending} fills < ${bot.adverse_horizon_s} s)` : ''}</td><td className={signed(prim.components[k])}>{usd(prim.components[k])}</td></tr>
+              <Fragment key={k}>
+                <tr><td className="l">{k.replace('_', ' ')}</td><td className={signed(prim.components[k])}>{usd(prim.components[k])}</td></tr>
+                {k === 'later_drift' && pendingNote(p.adverse_pending, bot.adverse_horizon_s) && (
+                  <tr className="note"><td className="l muted mini" colSpan={2} title="These fills are younger than the adverse-selection horizon, so their price move is still booked as later drift">{pendingNote(p.adverse_pending, bot.adverse_horizon_s)}</td></tr>
+                )}
+              </Fragment>
             ))}
             <tr><td className="l">− fees ({tier})</td><td>{usd(prim.fees[tier])}</td></tr>
             <tr className={id.ok ? '' : 'bad'} title="The pnl frame's identity: total = Σ components − fees, checked exactly in the UI (each figure is rounded to 1e-6 on the server)">

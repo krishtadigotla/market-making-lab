@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LATENCY_SOURCE, MODE_LABEL, PAPER, latencyText, modeOf, sourceFromSearch, sourceKey, streamPath } from './source';
+import { LAB_PLACEHOLDER, LATENCY_SOURCE, MODE_LABEL, PAPER, latencyText, modeOf, sourceFromSearch, sourceKey, streamPath } from './source';
 import { StreamModel, type Hello, type StatusFrame } from './stream';
 
 const T0 = 1_797_000_000_000_000; // µs
@@ -98,5 +98,12 @@ describe('StreamModel on the live stream', () => {
     m.apply({ v: 1, type: 'error', code: 'MM-API-006', message: 'this client fell too far behind the live feed', fix: 'reconnect; the stream resumes from the current state' });
     expect(m.error?.code).toBe('MM-API-006');
     expect(m.counts.ERROR).toBe(1);
+  });
+});
+
+describe('Lab tab copy (QA 2026-12-12, ISSUE-003)', () => {
+  it('no longer claims the engine or the runner is unbuilt, and points to mmlab lab', () => {
+    expect(LAB_PLACEHOLDER).not.toMatch(/not built|isn.t built|Neither is built/i);
+    expect(LAB_PLACEHOLDER).toContain('python3 -m mmlab lab');
   });
 });

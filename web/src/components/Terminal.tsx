@@ -3,7 +3,7 @@ import { bookDecimals, group, padTo } from '../lib/decimal';
 import { AGGS, LADDER_LABEL } from '../lib/ladder';
 import { bookState, type LogEntry, type Trade } from '../lib/stream';
 import { useSessionList, useStream } from '../lib/useStream';
-import { DEFAULT_LIVE_PRODUCT, LATENCY_SOURCE, MODE_LABEL, MODE_TITLE, PAPER, latencyText, modeOf, searchFor, sessionFromSearch, sourceFromSearch, sourceKey, type Mode, type Source } from '../lib/source';
+import { DEFAULT_LIVE_PRODUCT, LAB_PLACEHOLDER, LATENCY_SOURCE, MODE_LABEL, MODE_TITLE, PAPER, latencyText, modeOf, searchFor, sessionFromSearch, sourceFromSearch, sourceKey, type Mode, type Source } from '../lib/source';
 import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
 import { DeskPanel, FillsTable, InventoryPanel, MarkoutsPanel, PnlPanel, TierSelect, usd } from './BotPanels';
@@ -148,7 +148,7 @@ export function Terminal() {
           </span>
         )}
         {client && live && client.conn === 'closed' && <button onClick={() => setAttempt((a) => a + 1)} title="Open the live stream again; it resumes from the current state">Reconnect</button>}
-        {live && <span className="num" title={LATENCY_SOURCE}><span className="k">Feed latency</span> {latencyText(st, mode)} <span className="muted mini">· status frame</span></span>}
+        {live && <span className="num" title={LATENCY_SOURCE}><span className="k">Feed latency</span> {latencyText(st, mode)} <span className="muted mini lat-src">· status frame</span></span>}
         <span className="num clock" title="Latest Coinbase exchange timestamp in the stream"><span className="k">Exch</span> {tUs != null ? `${utc(tUs / 1000)} UTC` : '--:--:--.--- UTC'}</span>
         <button className="palette-btn" onClick={() => setOverlay('palette')} title="Command palette (⌘K / Ctrl+K)">⌘K</button>
         <button onClick={() => setOverlay('keys')} aria-label="Hotkeys">?</button>
@@ -185,7 +185,7 @@ export function Terminal() {
       <div className="announce sr" aria-live="polite">{m && m.log.length ? `${m.log[m.log.length - 1].level}: ${m.log[m.log.length - 1].msg}` : ''}</div>
 
       {view === 'lab' ? (
-        <main className="lab"><div className="lbl">Lab · latency study</div><p className="muted">The latency study needs the paper execution engine and the Lab runner. Neither is built yet, so there is nothing to show.</p></main>
+        <main className="lab"><div className="lbl">Lab · latency study</div><p className="muted">{LAB_PLACEHOLDER}</p></main>
       ) : !ready ? (
         <main className="center"><StatusPanel list={list} client={client} live={asked === 'live'} onRetry={() => (asked === 'live' ? setAttempt((a) => a + 1) : reloadList())} /></main>
       ) : (

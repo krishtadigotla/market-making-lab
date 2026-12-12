@@ -112,22 +112,7 @@
 - **Options:** (a) keep bot snapshots per viewer every ~10k events (measured: 9–11 MB pickled at the end of a 2-hour session, 0.36 s to take, 0.18 s to restore), so seeks cost ≤ ~2 s but a viewer can hold ~100 MB; (b) only continue the current bot on forward seeks (no memory, helps "skip ahead" only); (c) bot-state checkpoints written by `mmlab index`, shared by all viewers (disk, not RAM; overlaps R1's bot-state checkpoint).
 - **Where:** backend (`mmlab/api/server.py` `rebuild_bot`). Needs an owner decision because of the demo host's memory.
 
-### LIVE top bar overflows 1280 px; ⌘K and ? are off-screen (QA run 2 2026-12-12, ISSUE-003, medium)
-- **What:** in LIVE the recording path and feed latency widen the top bar: page scrollWidth 1363 px at a 1280 px viewport, ⌘K ends at 1327 px and ? at 1363 px. Hotkeys still work. Evidence: `.gstack/qa-reports/run-20261212T173028Z/screenshots/live.png`.
-- **Where:** web (UI lane).
-
-### PnL components table overflows its column (QA run 2 2026-12-12, ISSUE-004, low)
-- **What:** when the label "later drift (holds N fills < 1 s)" appears, the components table is 1294 px wide at 1280 px and the USD column is clipped ("US", "0.0184…"), in REPLAY and LIVE. Evidence: `retail-opt.png`, `live.png` in the same run.
-- **Where:** web (UI lane).
-
-### After a seek, Our fills and Time & sales keep rows from before the seek (QA run 2 2026-12-12, ISSUE-005, low)
-- **What:** after seeking from 04:33 to 05:31 the header shows 356 fills at 05:31, but the fills table still lists a 04:33:49 fill and Time & sales lists 04:33 trades until new ones stream in. Clear both tables on seek (the server restates pnl/quotes/desk at the target since 73b8317, but not past fills or trades). Evidence: `seek-mid-fixed.png`.
-- **Where:** web (UI lane).
-
-### Lab tab copy is out of date (QA 2026-12-12, ISSUE-003, low)
-- **What:** the Lab tab says "The latency study needs the paper execution engine and the Lab runner. Neither is built yet". Both exist now (`python3 -m mmlab sim`, `python3 -m mmlab lab`). Until the Lab view is built, point to `mmlab lab` and the README results instead.
-- **Where:** web (UI lane).
-
 ## Completed
+- QA run 2 UI items (2026-12-12): LIVE top bar kept ⌘K and ? off-screen at 1280 px (ISSUE-003); the "holds N fills" note widened the PnL components table and clipped USD (ISSUE-004); a forward seek kept pre-seek rows in Our fills and Time & sales (ISSUE-005); Lab tab copy said the engine was unbuilt.
 - QA 2026-12-12: KILL clipped at the 1280 px fallback (ISSUE-001, 1c5fa6d); forward seek mixed old and new state with no "seeking…" (ISSUE-002, 0208e4c).
 - QA run 2 2026-12-12 (recorder lane): a seek left the PnL, quotes, markouts and desk panels at the old position (ISSUE-001, 73b8317).
