@@ -265,7 +265,10 @@ async def live_stream(ws: WebSocket, hub, bot: bool = True) -> None:
 
     async def controls():
         while True:
-            text = await ws.receive_text()
+            try:
+                text = await ws.receive_text()
+            except KeyError:  # a binary frame: Starlette's receive_text has no "text" to return
+                text = ""
             msg = parse_control(text)
             if msg is None:
                 await ws.send_json(error_frame("MM-API-003", *NOT_A_CONTROL))
@@ -297,6 +300,8 @@ async def live_stream(ws: WebSocket, hub, bot: bool = True) -> None:
     reader = asyncio.create_task(controls())
     try:
         while True:
+            if reader.done():  # the client left, or its controls can't be read: never stream past a dead KILL
+                return
             try:
                 f = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
@@ -610,7 +615,7 @@ def parse_control(text: str) -> dict | None:
     """A control frame as a dict, or None when it is not a JSON object ([] or 1 would crash ``msg.get``)."""
     try:
         msg = json.loads(text)
-    except ValueError:  # JSONDecodeError, and int literals past Python's digit limit
+    except (ValueError, RecursionError):  # JSONDecodeError, huge int literals, and very deep nesting
         return None
     return msg if isinstance(msg, dict) else None
 

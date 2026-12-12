@@ -88,3 +88,41 @@ def test_a_non_object_control_does_not_silence_a_live_clients_later_kill(tmp_pat
         assert [e["code"] for e in errors] == ["MM-API-003", "MM-API-003"]  # the kill is still answered
         task.cancel()
     asyncio.run(go())
+
+
+BINARY = object()  # stands for a binary frame: Starlette's receive_text raises KeyError('text') on one
+
+
+class WithBinary(Scripted):
+    async def receive_text(self):
+        if self.msgs and self.msgs[0] is BINARY:
+            self.msgs.pop(0)
+            await asyncio.sleep(0)
+            raise KeyError("text")
+        return await super().receive_text()
+
+
+def test_unreadable_live_controls_are_answered_and_a_later_kill_still_is(tmp_path):
+    # Found by the final-head review: deep nesting (RecursionError) and binary frames still killed the live reader.
+    async def go():
+        hub = LiveHub(["ETH-USD"], tmp_path, lambda products: None)
+        ws = WithBinary(["[" * 100_000, BINARY, json.dumps({"type": "control", "action": "kill"})])
+        task = asyncio.create_task(live_stream(ws, hub, bot=True))
+        await _until(lambda: task.done() or len([f for f in ws.sent if f.get("type") == "error"]) >= 3, 5)
+        assert not task.done(), task.exception()
+        assert [f["code"] for f in ws.sent if f.get("type") == "error"] == ["MM-API-003"] * 3
+        task.cancel()
+    asyncio.run(go())
+
+
+class ReaderDies(Scripted):
+    async def receive_text(self):
+        raise RuntimeError("reader broke")
+
+
+def test_a_live_stream_ends_when_its_control_reader_dies(tmp_path):
+    # Fail closed: a viewer must never keep watching a live bot whose KILL can no longer reach it.
+    async def go():
+        hub = LiveHub(["ETH-USD"], tmp_path, lambda products: None)
+        await asyncio.wait_for(live_stream(ReaderDies([]), hub, bot=True), 5)
+    asyncio.run(go())
