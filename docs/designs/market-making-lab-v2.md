@@ -178,6 +178,18 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 
 **Determinism.** The bot runs in exchange time, on the release order. The same session with the same params and controls produces identical frames.
 
+**Implemented (backend lane, 2026-12-12, `feat/v2-recorder`).** `python3 -m mmlab serve` now streams v1.1 on replay. Notes for the UI lane, which take precedence over the frozen text where they differ:
+- **Bot on or off.** The bot is **on by default** for any session whose products all have a section in `config/bot.toml` (ETH-USD, SOL-USD, BTC-USD). `?bot=0` turns it off. `hello.bot` is null when it is off.
+- **`hello.bot.params`** is keyed by product: `{"ETH-USD": {quote_size, max_position, order_latency_ms, cancel_latency_ms, max_loss_usd, risk_tier, skew_bps_per_unit, min_half_spread_bps, settle_s}}`. `risk_tier` defaults to `"top"` (see Execution sim: as built).
+- **Frame order within one event:** the v1 frames (`trades` / `book` / `gap` / `status`), then `fill`s, then `quotes` (only when a `book` frame for that product was just sent and our orders or queue changed), then `markout`s, `pnl` (if there were fills), `alert`s, and `risk` (if changed). Once per second of exchange time: `pnl`, `markouts`, `desk` and `risk`.
+- **`fill.mid`** is the latest mid stamped at or before the trade *as known when the fill is sent*. The `pnl` components settle it exactly once its 50 ms bucket closes, so in rare cases they can differ from `fill.mid` by a late, earlier-stamped book update.
+- **`pnl` timing.** Components are evaluated at the last closed 50 ms bucket (`mark_mid`). In every frame, `total[tier]` = Σ `components` − `fees[tier]` (to the 1e-6 rounding of each figure). **The last `pnl` frame of a stream equals `python3 -m mmlab sim <session>` exactly** (tested on both fixtures).
+- **`pnl.models[m].realized`** is per tier: average-cost realized PnL minus fees. `unrealized` is the same for every tier.
+- **`markouts.ci95_bps`** refresh every 10 s of exchange time (each refresh is a 2,000-resample block bootstrap). `mean_bps` and `n` update every second.
+- **`markout` frames** for horizons that never mature (session ended, or the window crossed a gap) are sent with `dropped: true` and null values. Every fill gets exactly one `markout` per horizon.
+- **Seek with the bot** re-runs the bot from the session start up to the target, at about 6,000 events/s without building frames: roughly 1 s per 2 minutes of recording before the target. Kill/resume controls before the target are replayed; any after it are discarded. After a seek, one `quotes` (if any) and one `risk` frame follow the `book` frames.
+- **Controls.** `kill`, and `resume` with `"confirm": true`, are implemented. `resume` without confirm returns `MM-API-003`, and so do `kill`/`resume` on a stream without the bot. `order`, `cancel`, `cancel_all` and `params` return `MM-API-005`.
+
 ### Feasibility spike (build step 2): method, results and the headline decision
 `python3 -m mmlab spike <session>` (`mmlab/study/spike.py`) is a deliberately crude, pessimistic paper market maker on real tape. It is not the execution sim.
 - **Quoting:** one lot at the best bid and the best ask. A replacement goes live at decision time + latency (exchange time); until then the stale quote rests.
