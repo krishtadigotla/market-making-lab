@@ -2,7 +2,7 @@
 // rounded number, shown as sent; the only UI computation is the exact PnL identity check.
 import { memo } from 'react';
 import { pnlIdentity, sign, type BotHello, type BotState, type FillFrame, type MarkoutFrame, type Model, type ModelPnl } from '../lib/bot';
-import { group } from '../lib/decimal';
+import { group, padTo } from '../lib/decimal';
 import { utc } from '../lib/format';
 
 const SHORT: Record<string, string> = { probabilistic: 'prob', pessimistic: 'pess', optimistic: 'opt' };
@@ -37,7 +37,7 @@ export const PnlPanel = memo(function PnlPanel({ bot, st, product, tier }: { rev
         <span className={signed(band.max)}>{usd(band.max)}</span><span className="muted"> {SHORT[band.max_model]}</span>
       </div>
       <table className="t kv grid3">
-        <thead><tr><th className="l">{tier}</th>{bot.models.map((m) => <th key={m} className={m === bot.primary_model ? 'prim' : ''} title={m}>{SHORT[m]}{m === bot.primary_model ? '*' : ''}</th>)}</tr></thead>
+        <thead><tr><th className="l" title="fee tier · figures in USD">{tier} · USD</th>{bot.models.map((m) => <th key={m} className={m === bot.primary_model ? 'prim' : ''} title={m}>{SHORT[m]}{m === bot.primary_model ? '*' : ''}</th>)}</tr></thead>
         <tbody>
           {([['Total', (x) => x.total[tier], true], ['Realized', (x) => x.realized[tier], false], ['Unrealized', (x) => x.unrealized, false], ['Fees', (x) => x.fees[tier], false], ['Fills', (x) => String(x.fills), false]] as [string, (x: ModelPnl) => string, boolean][]).map(([k, f, colour]) => (
             <tr key={k}><td className="l">{k}</td>{bot.models.map((m) => { const x = p.models[m]; const v = x ? f(x) : null; return <td key={m} className={(m === bot.primary_model ? 'prim ' : '') + (colour ? signed(v) : '')}>{k === 'Fills' ? v ?? '—' : usd(v)}</td>; })}</tr>
@@ -127,7 +127,7 @@ export const DeskPanel = memo(function DeskPanel({ st, product }: { rev: unknown
 
 /** Our fills (one model at a time), with each horizon's markout as it matures. */
 /** Re-renders only when `rev` (the frames it shows) changes: `st` is one mutable object. */
-export const FillsTable = memo(function FillsTable({ bot, st, model, tier }: { rev: unknown;  bot: BotHello; st: BotState; model: Model; tier: string }) {
+export const FillsTable = memo(function FillsTable({ bot, st, model, tier, dp }: { rev: unknown;  bot: BotHello; st: BotState; model: Model; tier: string; dp: { price: number; size: number } }) {
   const fills: FillFrame[] = st.fills.filter((f) => f.model === model).slice(-50).reverse();
   if (!fills.length) return <div className="empty">No {model} fills yet at this point in the replay.</div>;
   return (
@@ -137,19 +137,19 @@ export const FillsTable = memo(function FillsTable({ bot, st, model, tier }: { r
         <th>Fee {tier}</th><th>Inv after</th>{bot.markout_horizons_s.map((h) => <th key={h} title={`markout at ${h} s, bps, + = good for us`}>{h}s</th>)}
       </tr></thead>
       <tbody>
-        {fills.map((f) => { const mk = st.markouts.get(`${f.model}:${f.fill_id}`) ?? {}; return <FillRow key={`${f.model}-${f.fill_id}`} f={f} mk={mk} n={Object.keys(mk).length} horizons={bot.markout_horizons_s} tier={tier} />; })}
+        {fills.map((f) => { const mk = st.markouts.get(`${f.model}:${f.fill_id}`) ?? {}; return <FillRow key={`${f.model}-${f.fill_id}`} f={f} mk={mk} n={Object.keys(mk).length} horizons={bot.markout_horizons_s} tier={tier} pd={dp.price} sd={dp.size} />; })}
       </tbody>
     </table>
   );
 });
 
 /** One fill; re-renders only when one of its markouts matures (n) or the tier changes. */
-const FillRow = memo(function FillRow({ f, mk, horizons, tier }: { f: FillFrame; mk: Record<number, MarkoutFrame>; n: number; horizons: number[]; tier: string }) {
+const FillRow = memo(function FillRow({ f, mk, horizons, tier, pd, sd }: { f: FillFrame; mk: Record<number, MarkoutFrame>; n: number; horizons: number[]; tier: string; pd: number; sd: number }) {
   return (
     <tr title={`fill ${f.fill_id} · order ${f.order_id} · Coinbase trade ${f.trade_id} · mid at fill ${f.mid}`}>
       <td>{f.ts_exch_us != null ? utc(f.ts_exch_us / 1000) : '—'}</td>
       <td className={'l ' + (f.side === 'buy' ? 'bidc' : 'askc')}>{f.side === 'buy' ? 'Buy' : 'Sell'}</td>
-      <td>{group(f.price)}</td><td>{f.size}</td><td className="l">{f.cause === 'at_price' ? 'at px' : 'thru'}</td>
+      <td>{group(padTo(f.price, pd))}</td><td>{padTo(f.size, sd)}</td><td className="l">{f.cause === 'at_price' ? 'at px' : 'thru'}</td>
       <td>{f.fee[tier] ?? '—'}</td><td className={signed(f.inventory_after)}>{f.inventory_after}</td>
       {horizons.map((h) => { const m = mk[h]; return <td key={h} className={!m ? 'muted' : m.dropped ? 'muted' : m.markout_bps! > 0 ? 'pos' : m.markout_bps! < 0 ? 'neg' : ''} title={m?.dropped ? 'dropped: the window crossed a feed gap or the session ended' : m ? `${m.markout_usd} USD · mid ${m.mid}` : 'not matured yet'}>{!m ? '…' : m.dropped ? 'drop' : bps(m.markout_bps)}</td>; })}
     </tr>

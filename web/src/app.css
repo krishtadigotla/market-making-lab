@@ -38,7 +38,7 @@ kbd.off { opacity: .6; }
 .pill .t { color: var(--text); }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; display: inline-block; }
 .clock { font-size: 12px; }
-.strip { display: flex; align-items: center; gap: 16px; padding: 0 8px; font-size: 12px; }
+.strip { display: flex; align-items: center; gap: 16px; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; }
 .strip .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin-right: 6px; }
 .kill { border-color: var(--loss); color: var(--loss); font-weight: 600; letter-spacing: .06em; }
 
@@ -121,6 +121,11 @@ table.t tr.snap td { color: var(--muted); }
   .ladcol, .rail { display: none; }
   .tapes { grid-template-columns: 1fr; }
   .top .legend { display: none; }
+  /* one 32 px strip line: the band and the note give way (the band is in the PnL rail on desk widths; KILL still says paper) */
+  .strip { gap: 12px; } .strip .band-range, .strip .paper-note { display: none; }
+  /* the top bar keeps feed state, latency and the clock; the recording path (also in the event log), the empty Lab tab and ⌘K give way */
+  .top .rec-path, .top .view-seg, .top .palette-btn { display: none; }
+  .top .ses-sel { max-width: 220px; } .strip .rec-dur { display: none; } /* start and end times stay on the timeline */
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 
@@ -138,10 +143,12 @@ table.kv.grid3 { table-layout: fixed; }
 table.kv.grid3 th:first-child, table.kv.grid3 td:first-child { width: 31%; }
 table.kv.inner { margin: 0; }
 table.kv th.prim, table.kv td.prim { font-weight: 600; }
-/* dense tapes: one line per row; numbers never truncate (the pane scrolls), only free text ellipsises */
+/* dense tapes: one line per row; numbers never truncate (the pane scrolls) */
 .tapes table.t th, .tapes table.t td { white-space: nowrap; }
 .tapes .tbody { overflow-x: auto; }
-.tapes td.msg { max-width: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; }
+/* the event log is the one tape whose text is the data: messages wrap, never ellipsise */
+.tapes table.t td.msg { max-width: 0; width: 100%; white-space: normal; overflow-wrap: anywhere; line-height: 16px; padding-top: 2px; padding-bottom: 2px; }
+.tapes table.t tr:has(td.msg) td { vertical-align: top; line-height: 16px; padding-top: 2px; padding-bottom: 2px; }
 table.kv.inner th:first-child, table.kv.inner td:first-child { width: 14%; }
 
 /* Source: LIVE vs REPLAY. Live uses the profit hue, replay stays neutral; both are text labels, never colour alone. */
