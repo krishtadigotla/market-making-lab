@@ -147,7 +147,7 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 **`hello` gains** `minor: 1` and `bot` (null when the session runs without the bot):
 - `products`: products the bot quotes.
 - `primary_model`: `"probabilistic"`. `models`: all three model names.
-- `fee_tiers`: tier names. `fee_table`: `{verified, retrieved, source}`, the stored table's metadata. **The UI shows "fees unverified" while `verified` is false.**
+- `fee_tiers`: tier names. `fee_table`: `{verified, retrieved, source}`, the stored table's metadata. **The UI shows "fees unverified" while `verified` is false.** *(v1.1 addition, 2026-12-12:* `fee_table` also carries `override`, `superseded` (non-null when a session's unverified stored table was replaced by the verified config), and `ladder`: `[{name, maker_bps, taker_bps}]`, the published tiers best first, for marking each real tier on the breakeven chart. `fee_tiers` stays `retail` (= Intro) and `top` (= VIP 8).*
 - `latency_ms`: `{order, cancel}` (simulated, exchange time).
 - `params`: `{quote_size, max_position, max_loss_usd, risk_tier, skew_bps_per_unit, min_half_spread_bps, settle_s}`, numbers or decimal strings.
 - `markout_horizons_s`: `[1, 5, 10, 30]`. `adverse_horizon_s`: L = 1.
@@ -280,7 +280,7 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 - **To decide the headline product:** a ≥ 2-hour ETH-USD recording (and SOL-USD if one connection per symbol is cheap), then this spike plus the queue-model PnL.
 
 ### Headline study: breakeven maker fee vs latency (results)
-`python3 -m mmlab lab <session>`. Execution sim with three queue models, default params (`config/bot.toml`), stored fee table (unverified). **Breakeven maker fee** = gross PnL / traded notional: the maker fee (negative = rebate) at which the run's total PnL is zero.
+`python3 -m mmlab lab <session>`. Execution sim with three queue models, default params (`config/bot.toml`), Coinbase's published fee schedule (verified 2026-12-12). **Breakeven maker fee** = gross PnL / traded notional: the maker fee (negative = rebate) at which the run's total PnL is zero.
 
 **BTC-USD, the contrast** (`20261211T202401Z-btc-usd`, 156.5 valid minutes incl. the sleep hole; 0.001 BTC quotes, 0.01 BTC limit):
 
@@ -298,10 +298,20 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
   - So it is not a latency problem: one-tick BTC loses to adverse selection whatever the speed.
 - **Latency changes how often you trade, not what each trade is worth:** primary fills fall from 44.6 to 23.2 per minute between 50 ms and 1 s.
 - This confirms the pessimistic-only spike, now with full queue models.
-- At the retail maker fee (50 bps, unverified), the primary run loses $978 in 2.6 hours at 50 ms. At the top tier (0 bps) it loses $15.
+- At the Intro maker fee (50 bps, published), the primary run loses $978 in 2.6 hours at 50 ms. At VIP 8 (0 bps) it loses $15.
 - The band is wide here. The pessimistic model has the *least* negative breakeven, because it fills less and mostly on trade-throughs that are less toxic than front-of-queue fills. This confirms the plan's point that pessimistic is not automatically the low end.
 
-**ETH-USD (headline) and SOL-USD (secondary):** pending the 2-hour recordings started 04:33 UTC.
+**ETH-USD (headline) and SOL-USD (secondary)**, 2-hour sessions `20261212T043347Z-eth-usd` / `-sol-usd` (0 gaps, 0 disconnects). Full tables are in the README research note.
+
+| Product | Primary breakeven, bps (50 ms → 1 s) | All models | 5 s edge, primary | Ambiguous cancel share | vs VIP 8 (0 bps, best published) |
+|---|---|---|---|---|---|
+| ETH-USD | −0.32, −0.34, −0.30, −0.32, −0.36 | −0.43 … −0.30 | −0.06…−0.08 (CI crosses 0) at ≤ 250 ms; −0.19 (CI < 0) at ≥ 500 ms | 2.9% | needs a 0.3 bps rebate; no tier breaks even |
+| SOL-USD | −0.32, −0.11, −0.29, −0.18, −0.01 | −1.82 … +4.21 | −0.21…−0.26 (CI < 0) | 8.7% | inconclusive: band straddles 0 |
+| BTC-USD | −0.79, −0.77, −0.81, −0.79, −0.83 | −1.25 … −0.29 | −0.66…−0.77 (CI < 0) | 5.9% | needs a 0.8 bps rebate; no tier breaks even |
+
+- **Headline: a passive one-lot touch quoter needs a maker rebate on ETH (≈ 0.3 bps) and BTC (≈ 0.8 bps) at every latency.** No published Coinbase tier pays one (VIP 4–8 are 0.00%).
+- The largest ETH cost is the fill's immediate (≤ 50 ms) price impact, booked as `bucketing`.
+- **Fees:** verified published schedule (2026-12-12). Older sessions' unverified stored tables are superseded and labelled.
 
 ### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
 Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.

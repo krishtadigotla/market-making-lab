@@ -4,7 +4,9 @@ A paper market maker on real Coinbase order-book data, plus the synthetic simula
 
 ## Research note (v2, draft): what maker fee does it take to break even, and does latency change it?
 
-> **Status: draft.** The BTC-USD contrast is complete. **ETH-USD, the headline product, is pending its 2-hour recording**, and so is the SOL-USD check. Fee rates are **not yet verified** against Coinbase's published schedule (see Limitations).
+> **Status: draft, all three products in.** ETH-USD (headline) and SOL-USD were recorded for 2 hours each on 2026-12-12 with no gaps, and BTC-USD for 2.6 hours on 2026-12-11. Fees are Coinbase Advanced's **published** US spot schedule, read 2026-12-12 (`config/fees.toml`).
+
+**Answer in one line:** a passive one-lot market maker at the touch needs a **maker rebate** to break even: about **0.3 bps on ETH-USD** and **0.8 bps on BTC-USD**. That holds at every latency from 50 ms to 1 s, and in all three queue models. **No published Coinbase tier pays a rebate:** the best, VIP 8, charges 0.00%. So the strategy loses money at every real tier, and at the owner's actual tier (Intro, 0.50%) it loses about 50 bps of notional per fill. SOL-USD is inconclusive: its queue-model band straddles zero.
 
 ### Question
 A passive market maker on Coinbase Advanced spot posts at the touch and earns the spread when someone trades with it. It loses when the price keeps moving after its fill (adverse selection), and it pays a maker fee. **What maker fee, possibly negative (a rebate), would make it break even? And how does that change as its order latency goes from 50 ms to 1 s?**
@@ -17,8 +19,8 @@ Real recordings of Coinbase Advanced Trade's public WebSocket (`level2`, `market
 | Session | Product | Length | Notes |
 |---|---|---|---|
 | `20261211T202401Z-btc-usd` | BTC-USD | 156.5 min of valid book over 2.6 h | The laptop slept at minute 70. That left a flagged 19-minute hole, and minutes 101–111 arrived late from the OS buffer. The analysis uses exchange time, so this data is still usable; see the plan's findings section. |
-| ETH-USD 2 h | ETH-USD | **pending** | Recording started 2026-12-11 04:33 UTC, with the recorder now preventing sleep |
-| SOL-USD 2 h | SOL-USD | **pending** | Recorded at the same time |
+| `20261212T043347Z-eth-usd` | ETH-USD | 120.0 min, 0 gaps, 0 disconnects | 109,104 level-2 messages, 6,613 trade messages; sequence numbers unbroken |
+| `20261212T043348Z-sol-usd` | SOL-USD | 120.0 min, 0 gaps, 0 disconnects | Recorded at the same time on its own connection; 85,614 level-2 / 5,939 trade messages |
 | `fixtures/sessions/*` | BTC 2 min, ETH 5 min | committed | Used by the tests |
 
 Measured feed facts:
@@ -31,6 +33,7 @@ Measured feed facts:
 - **Replay.** Events are processed in recorded arrival order and never re-sorted. Live mode runs the same code, so live equals replay.
 - **Strategy (v0).** The fair value is the microprice. The bot quotes one lot at the best bid and the best ask, leaning away from inventory, and never improves the touch.
   - ETH quotes 0.05 ETH with a 0.5 ETH position limit.
+  - SOL quotes 1 SOL with a 10 SOL limit.
   - BTC quotes 0.001 BTC with a 0.01 BTC limit.
 - **Latency.** Each order reaches the exchange, and each cancel takes effect, a fixed latency after the decision, in exchange time. A quote waiting to be replaced can still fill in that window. Orders are post-only.
 - **Fills.** Level 2 has no order IDs, so the bot's queue position is modelled with three queue models (below). The headline uses the probabilistic one.
@@ -43,13 +46,57 @@ Measured feed facts:
   - **probabilistic (primary):** ahead of us in proportion to our position in the queue;
   - **optimistic:** ahead of us.
 - **PnL, exact.** Money is kept as integers. For every model and fee tier, total PnL = spread capture + adverse selection (first 1 s) + later drift + gap drift + bucketing − fees, with zero error.
+  - *Spread capture* is measured against the mid at the trade's exchange time, which is before the book shows the trade.
+  - *Bucketing* is the mid's move from the fill to the end of its 50 ms grid bucket. That is the fill's **immediate price impact**: the first ≤ 50 ms of adverse selection.
+- **Fees.** Coinbase Advanced's published US spot ladder, Intro (0.50% maker) to VIP 8 (0.00% maker). The bot is post-only, so only maker fees apply. Two tiers are reported: **Intro** (the owner's real tier) and **VIP 8** (the best published rates).
 - **Breakeven maker fee** = gross PnL before fees ÷ traded notional. It is the maker fee, in bps, at which the run's total PnL is exactly zero; negative means a rebate is needed.
 - **Edge per fill** = the mean 5 s markout, in bps. Its 95% CI is a 1-minute block bootstrap.
 
 Reproduce with `python3 -m mmlab lab <session>` (the grid), `python3 -m mmlab sim <session>` (one run in full) and `python3 -m mmlab calibrate <session>`.
 
+### Result: ETH-USD (headline)
+| Latency | Fills / min (primary) | Breakeven maker fee, bps: pessimistic · **primary** · optimistic | 5 s edge per fill, bps, primary [95% CI] | PnL, primary: VIP 8 (0 bps) · Intro (50 bps) |
+|---|---|---|---|---|
+| 50 ms | 4.5 | -0.42 · **-0.32** · -0.37 | -0.07 [-0.20, +0.07] | $-1.01 · $-157.97 |
+| 100 ms | 4.9 | -0.43 · **-0.34** · -0.31 | -0.08 [-0.21, +0.04] | $-1.18 · $-174.68 |
+| 250 ms | 5.8 | -0.39 · **-0.30** · -0.34 | -0.06 [-0.19, +0.07] | $-1.27 · $-210.18 |
+| 500 ms | 6.1 | -0.37 · **-0.32** · -0.35 | -0.19 [-0.32, -0.08] | $-1.51 · $-237.86 |
+| 1000 ms | 5.8 | -0.39 · **-0.36** · -0.39 | -0.19 [-0.32, -0.05] | $-1.64 · $-228.36 |
+
+- **ETH needs a rebate of about 0.3 bps at every latency.**
+  - The primary breakeven sits between −0.30 and −0.36 bps from 50 ms to 1 s.
+  - All three models are negative at every latency (−0.43 to −0.30 bps).
+  - The best published tier is 0.00%, so **no real tier breaks even**: the gap to VIP 8 is the breakeven itself.
+- **Where the money goes** (primary, 50 ms, before fees):
+  - The bot earns $1.14 of spread.
+  - It loses $1.22 to the immediate (≤ 50 ms) price move after its fills, $0.25 to the next second, and $0.69 to later drift.
+  - Gross: −$1.01 on about $31k traded.
+- **Latency moves the per-fill edge, not the breakeven.**
+  - At 50–250 ms the 5 s edge per fill is small and its CI crosses zero (−0.06 to −0.08 bps).
+  - At 500 ms and 1 s it is clearly negative (−0.19 bps, CI excludes zero): stale quotes get picked off.
+  - Fill count *rises* with latency up to 500 ms (4.5 → 6.1 per minute), because slow cancels leave quotes up longer, and the extra fills are worse ones. Spread capture falls (from $1.14 at 50 ms to $0.44 at 1 s), but so does the immediate price impact. The breakeven per dollar traded stays within 0.06 bps. Why the two offset so closely is not yet explained.
+- At Intro fees, the primary run loses $158–238 in 2 hours. At VIP 8 it loses $1.0–1.6.
+
+### Result: SOL-USD (secondary): inconclusive
+| Latency | Fills / min (primary) | Breakeven maker fee, bps: pessimistic · **primary** · optimistic | 5 s edge per fill, bps, primary [95% CI] | PnL, primary: VIP 8 (0 bps) · Intro (50 bps) |
+|---|---|---|---|---|
+| 50 ms | 7.2 | -1.82 · **-0.32** · +4.21 | -0.21 [-0.40, -0.01] | $-0.78 · $-122.29 |
+| 100 ms | 7.9 | -0.53 · **-0.11** · +3.31 | -0.21 [-0.39, -0.02] | $-0.29 · $-132.84 |
+| 250 ms | 7.5 | +0.80 · **-0.29** · +2.94 | -0.26 [-0.49, -0.05] | $-0.79 · $-137.48 |
+| 500 ms | 7.3 | +2.93 · **-0.18** · +2.03 | -0.21 [-0.39, -0.03] | $-0.50 · $-140.67 |
+| 1000 ms | 6.9 | +2.33 · **-0.01** · +1.22 | -0.25 [-0.43, -0.06] | $-0.03 · $-137.13 |
+
+- **The queue-model band straddles zero, so SOL does not answer the question.**
+  - The primary model is slightly negative at every latency (−0.01 to −0.32 bps), and its 5 s edge per fill is negative with a CI excluding zero (−0.21 to −0.26 bps).
+  - The optimistic model, which fills 1.3–1.7× as often, is positive (+1.2 to +4.2 bps).
+  - The pessimistic model ranges from −1.8 to +2.9 bps.
+- Why the band is so wide on SOL:
+  - Its book has the most genuinely ambiguous cancel volume (8.7% at the bot's levels, against 2.9% on ETH and 5.9% on BTC).
+  - So where the bot sits in the queue decides the answer.
+- Read: **if** a real order sat near the front of the queue, SOL might pay at VIP 3 or better. The data cannot say that it does.
+
 ### Result: BTC-USD (contrast)
-| Latency | Fills / min (primary) | Breakeven maker fee, bps: pessimistic · **primary** · optimistic | 5 s edge per fill, bps, primary [95% CI] | PnL, primary: top tier · retail tier |
+| Latency | Fills / min (primary) | Breakeven maker fee, bps: pessimistic · **primary** · optimistic | 5 s edge per fill, bps, primary [95% CI] | PnL, primary: VIP 8 (0 bps) · Intro (50 bps) |
 |---|---|---|---|---|
 | 50 ms | 44.6 | -0.31 · **-0.79** · -1.11 | -0.67 [-0.76, -0.58] | $-15.14 · $-978.08 |
 | 100 ms | 43.8 | -0.29 · **-0.77** · -1.03 | -0.66 [-0.75, -0.57] | $-14.44 · $-954.15 |
@@ -57,11 +104,19 @@ Reproduce with `python3 -m mmlab lab <session>` (the grid), `python3 -m mmlab si
 | 500 ms | 31.5 | -0.58 · **-0.79** · -1.11 | -0.66 [-0.75, -0.57] | $-10.39 · $-669.51 |
 | 1000 ms | 23.2 | -0.76 · **-0.83** · -1.25 | -0.77 [-0.88, -0.66] | $-8.24 · $-504.20 |
 
-- **BTC needs about a 0.8 bps maker rebate at every latency from 50 ms to 1 s.** The breakeven is flat in latency, and below zero in all three queue models. With a one-tick spread there is almost no spread to earn, and adverse selection, about 0.7 bps per fill at 5 s, takes it all at any speed.
+- **BTC needs about a 0.8 bps maker rebate at every latency from 50 ms to 1 s.**
+  - The breakeven is flat in latency, and below zero in all three queue models.
+  - With a one-tick spread (0.002 bps) there is almost no spread to earn. Adverse selection, about 0.7 bps per fill at 5 s, takes it all at any speed.
 - **Latency changes how often the bot trades, not what each trade is worth.** It goes from 45 fills per minute at 50 ms to 23 at 1 s.
 
-### Result: ETH-USD (headline): PENDING 2-HOUR RECORDING
-> **Pending.** This section will hold the same table for the 2-hour ETH-USD recording, plus the SOL-USD check. Nothing in it should be quoted yet. A 5-minute ETH sample (20–40 fills, CIs crossing zero) is too small to conclude anything.
+### Breakeven vs the real fee ladder
+| Product | Primary breakeven maker fee (50 ms – 1 s) | Best published tier (VIP 8) | Gap | Tiers that break even (primary) |
+|---|---|---|---|---|
+| ETH-USD | −0.30 to −0.36 bps | 0.00 bps | −0.30 to −0.36 bps | none |
+| BTC-USD | −0.77 to −0.83 bps | 0.00 bps | −0.77 to −0.83 bps | none |
+| SOL-USD | −0.01 to −0.32 bps (band −1.8 to +4.2) | 0.00 bps | −0.01 to −0.32 bps | none (primary); VIP 3–8 in the optimistic model |
+
+The ladder runs Intro 50 · Advanced 1 35 · Advanced 2 15 · Advanced 3 10 · VIP 1 6 · VIP 2 4 · VIP 3 1 · VIP 4–8 0 bps maker. `mmlab lab` prints which tiers break even for every row.
 
 ### How far to trust the fill models
 There is no ground truth for where a paper order would have sat in the queue: Coinbase level 2 has no order IDs, and the lab never places real orders. What the data *does* fix is how far each assumption can go:
@@ -70,20 +125,21 @@ There is no ground truth for where a paper order would have sat in the queue: Co
 - The pessimistic and optimistic models are exactly those two extremes.
 - So under price-time priority, a real order's queue position and fill quantity lie inside the band at every moment. A test checks this after every event.
 
-`python3 -m mmlab calibrate` measures how wide the band really is. On the 2.6-hour BTC session:
+`python3 -m mmlab calibrate` measures how wide the band really is. Ambiguous cancel volume at the bot's levels is **2.9% on ETH, 5.9% on BTC and 8.7% on SOL**. That ordering matches the band widths above. On the 2.6-hour BTC session:
 
 - **Cancel volume:** 60% of the cancel volume at the bot's price levels is *forced* ahead, and only **6% is genuinely ambiguous**.
 - **Why it still matters:** that 6% sits at the front of the queue, where fills happen, so it still moves fill counts by about ±30% (5.7k / 6.8k / 9.3k fills).
 - **Matching window:** trades matched late to their book change level off by 100 ms (2 → 40 → 86 → 89 BTC at 5 / 25 / 100 / 250 ms). That is consistent with the measured lag and confirms the 100 ms window. Smaller windows count a trade's own book change as a cancel as well, which inflates fills.
 - **What holds:** BTC's breakeven is negative in every model at every window. The credible range is about −1.1 to −0.2 bps, with the primary model at −0.77 (and within −0.75 to −0.77 for any window of 25 ms or more).
+- **ETH:** late matches also level off by 100 ms (11 → 119 → 224 → 235 ETH at 5 / 25 / 100 / 250 ms). The breakeven stays between −0.47 and −0.31 bps in every model at every window.
 - **What the band does not bracket:** PnL and breakeven. The same orders filled at different moments meet different mids, so these numbers are always reported per model.
 
 ### Limitations
 - **No ground truth for queue position.** Results assume price-time priority, no hidden or iceberg size, and that our small paper orders would not have changed what anyone else did (self-impact is ignored).
 - **PnL is not bracketed by the band.** The three models bound queue position and fill *quantity* per order, not PnL: an order filled earlier or later meets a different mid.
-- **Fees are unverified.** Coinbase's fee pages refuse automated access (HTTP 403). The retail figures in `config/fees.toml` (0.50% maker / 0.90% taker, from press coverage) and the top tier (0% / 0.05%) still need checking against the published schedule. The headline metric, breakeven maker fee, does not depend on them; the dollar PnL columns do.
+- **Fees are the published schedule, not a negotiated one.** The ladder was read by the owner from coinbase.com/advanced-portfolio/fees on 2026-12-12 (US account). The page refuses automated access. Volume tiers and promotions change, and large market makers can get terms that aren't published. The breakeven maker fee does not depend on the fee table; the dollar PnL columns do.
 - **One strategy.** The bot only joins the touch, with one size, one skew, and order latency equal to cancel latency. Wider quoting, smarter fair values or quote-shading could change the answer.
-- **One session per product, recorded on one evening (UTC).** BTC's session also has a 19-minute hole from a laptop sleep, flagged and excluded.
+- **One session per product, two hours each, recorded at night US time (BTC 20:24 UTC on 2026-12-11; ETH and SOL 04:33 UTC on 2026-12-12).** Busier hours could differ. BTC's session also has a 19-minute hole from a laptop sleep, flagged and excluded.
 - **Latency is simulated.** It is a fixed delay in exchange time; real latency varies, and is worst when prices move fast.
 - **Clock.** Feed-latency figures include the offset of the laptop clock (synced by NTP).
 
