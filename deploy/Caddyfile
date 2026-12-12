@@ -1,0 +1,26 @@
+# Replay-only public host. MMLAB_DOMAIN comes from compose (default: localhost).
+{$MMLAB_DOMAIN} {
+	encode zstd gzip
+
+	# API and WebSocket stream go to the app. The client IP is set from the direct peer,
+	# replacing anything the visitor sent, so the app's per-IP limits can't be spoofed (D12).
+	handle /api/* {
+		reverse_proxy app:8765 {
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+
+	# Everything else is the built web terminal (single-page app).
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+}
