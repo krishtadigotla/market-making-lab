@@ -76,6 +76,7 @@ class Fill:
     pos: int
     cause: str  # 'at_price' | 'trade_through'
     trade_id: str
+    trade_size: int  # size of the market trade that filled us (markout grouping)
     mid2: int | None  # best bid + best ask at the fill (mid in half-ticks), None if one-sided
     queue_ahead_before: dict
 
@@ -312,7 +313,7 @@ class ExecutionEngine:
     def _fill(self, model, o, size, t, cause, before) -> Fill:
         bb, ba = self.book.best_bid(), self.book.best_ask()
         f = Fill(self._next_fill, model, self.product, o.order_id, o.side, o.price, size,
-                 t.ts_exch_ns, self.pos, cause, t.trade_id,
+                 t.ts_exch_ns, self.pos, cause, t.trade_id, t.size,
                  bb + ba if bb is not None and ba is not None else None, before)
         self._next_fill += 1
         return f

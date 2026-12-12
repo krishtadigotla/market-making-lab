@@ -21,7 +21,6 @@ always produces the same fills (plan "Deterministic event clock").
 """
 from __future__ import annotations
 
-import json
 import math
 import tomllib
 from dataclasses import dataclass, field
@@ -30,6 +29,7 @@ from pathlib import Path
 
 from mmlab.feed.events import BookSnapshot, BookUpdate, FeedGap, Heartbeat, Trades, replay_events
 from mmlab.feed.products import Scale, scale_for, to_fixed
+from mmlab.feed.session import read_meta
 
 from .execution import MODELS, PRIMARY, ExecutionEngine, Fill
 
@@ -95,7 +95,7 @@ def load_fee_table(session: Path | None = None, path: Path | None = None) -> dic
             t = tomllib.load(fh)
         return {**t, "override": str(path)}
     if session is not None:
-        meta = json.loads((Path(session) / "meta.json").read_text())
+        meta = read_meta(session)
         if meta.get("fee_table"):
             return meta["fee_table"]
     with open(FEES_CONFIG, "rb") as fh:
@@ -177,6 +177,7 @@ class ProductState:
     limit_hit: dict = field(default_factory=lambda: {"buy": False, "sell": False})
     mids: list = field(default_factory=list)  # (ts_ns, mid2) at each valid level2 event
     gaps: list = field(default_factory=list)  # (ts of gap, pos)
+    trade_sizes: list = field(default_factory=list)  # every market trade's size (markout terciles)
     valid_ns: int = 0
     two_sided_ns: int = 0
     _last_ns: int | None = None
@@ -256,6 +257,7 @@ class Desk:
         elif isinstance(ev, BookUpdate):
             st.engine.on_update(ev)
         elif isinstance(ev, Trades):
+            st.trade_sizes += [t.size for t in ev.trades]
             fills = st.engine.on_trades(ev)
             for f in fills:
                 st.ledgers[f.model].apply(f)
@@ -263,7 +265,8 @@ class Desk:
         self.now_ns = max(self.now_ns, st.engine.now_ns)
         self._account_time(st)
         if isinstance(ev, (BookSnapshot, BookUpdate)) and st.mid2 is not None:
-            st.mids.append((st.engine.now_ns, st.mid2))
+            # level-2 exchange times are monotone (first-recording finding), so this list is sorted
+            st.mids.append((ev.ts_exch_ns if ev.ts_exch_ns is not None else st.engine.now_ns, st.mid2))
         if st.halted == "settle" and st.engine.now_ns >= st.settle_until_ns and st.engine.book.valid:
             st.halted = None
             self._alert("info", "SETTLE", st.product, "book resnapshotted and settled: quoting resumes")
@@ -363,7 +366,7 @@ def run_session(session: str | Path, overrides: dict | None = None, controls: li
                 fee_table_path: Path | None = None, max_pos: int | None = None) -> RunResult:
     """Run the bot over a recorded session. ``controls``: [(release_pos, {"action": ...}), ...]."""
     session = Path(session)
-    meta = json.loads((session / "meta.json").read_text())
+    meta = read_meta(session)
     params = {p: load_params(p, overrides) for p in meta["products"]}
     desk = Desk(params, load_fee_table(session, fee_table_path))
     pending = sorted(controls or [], key=lambda c: c[0])

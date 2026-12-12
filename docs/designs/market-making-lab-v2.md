@@ -288,6 +288,28 @@ The UI band is the **min … max PnL across the three models**, each end labelle
 - **Strategy (v0).** It joins the touch and never improves it. Inventory skew backs off the side that would grow inventory. Quote size is capped so that inventory plus every open order on that side (including ones still cancelling) stays within max position.
 - **Speed.** About 6,400 events/s: 5 minutes of ETH takes 0.7 s, 2 hours about 20 s.
 
+### Time-based analysis: as built (backend lane, 2026-12-12)
+**Where it lives.**
+- `mmlab/study/pnl.py`; tests in `tests/test_pnl.py`, on both real fixtures.
+- `python3 -m mmlab sim <session> [--latency-ms N] [--fee-table F] [--json]` runs one session and prints the full report.
+- `python3 -m mmlab lab <session> [--latency-ms …]` runs the headline grid. For each latency and queue model it reports fills, fills per minute, **breakeven maker fee (bps) = gross PnL / traded notional**, and 5 s edge with a 95% CI (1-minute block bootstrap).
+
+**Exact.**
+- Money is integer half-tick × size unit until printed.
+- Per model, **total[tier] = spread capture + adverse selection + later drift + gap drift + bucketing − fees[tier]** holds with zero error, and equals the ledger's cash + inventory × final mid − fees. This is tested on every model and tier, including a spliced feed gap.
+
+**Decisions made while building:**
+- **Mid at fill.** It is the last level-2 mid stamped at or before the trade's exchange time, not the book at the moment the print is released. Trades reach us about 25 ms after the book, so the released book has usually moved already. Using it would show a maker joining the touch with *negative* spread capture: −$0.005 vs +$0.043 on the ETH fixture. That move now sits in **bucketing**, the gap between the exact mid and the 50 ms bucket mid, and in adverse selection.
+- **Gap jumps.** A gap jump is the mid move from the last mid before a feed gap to the first mid after the resnapshot. It goes entirely to gap drift (inventory is constant across a gap because orders are pulled). Markouts whose window contains one are dropped and counted.
+- **Desk metrics** are per model and per fee tier:
+  - MTM is sampled each second of exchange time.
+  - Sharpe = mean / std of 1-second MTM changes, unannualised.
+  - Max drawdown is measured from the running peak (starting at 0).
+  - Fees in bps = fees / volume.
+  - PnL per $1M traded.
+  - Two-sided uptime = time with both primary quotes live / valid-book time.
+- **Markout groups.** They use aggressor trade-size terciles from the session's own trades. Means are shown only for n ≥ 5.
+
 ### PnL identity with fees
 - Each fill records `fee = notional × fee_rate(tier, maker/taker)`; a maker rebate is a negative fee. Fees are subtracted from cash at fill time.
 - v2 identity, per model and per tier: **total = spread capture + adverse selection + later drift + gap drift + bucketing − fees**. Spread capture, adverse selection and later drift are v1's definitions (inventory PnL split at horizon L). Gap drift is the MTM of inventory across flagged feed gaps, carved out of the inventory PnL terms. Bucketing is the exact-mid vs bucket-mid difference (zero in step mode). Without gaps and in step mode, the identity reduces exactly to v1's.
