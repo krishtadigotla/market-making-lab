@@ -1,17 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { QuotesFrame } from '../lib/bot';
-import { ladderRows, queueText } from '../lib/ladder';
+import { LADDER_LABEL, ladderRows, queueText } from '../lib/ladder';
 import { bookState, type BookFrame } from '../lib/stream';
 
 const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 const OUT = 'Past the deepest level the stream sends (top levels per side only): unknown, not empty';
 const ourTitle = (side: string, q: import('../lib/bot').QuoteSide) => `Our paper ${side} (quotes frame): ${q.remaining} of ${q.size} @ ${q.price}, ${q.state}; visible size ahead ${queueText(q)} across the 3 fill models`;
 const EDGE = 'Deepest bucket the stream reaches: it may hold more size past the streamed levels';
-
-export const LADDER_LABEL = {
-  none: 'No book yet', seeking: 'Seeking…', invalid: 'Book invalid — waiting for the next snapshot',
-  empty: 'Book is empty: no bids or asks', 'no-asks': 'One-sided book: no asks', 'no-bids': 'One-sided book: no bids', 'two-sided': '',
-} as const;
 
 /** Recorded book from the stream's `book` frames, grouped into price buckets. No order entry: there is no execution engine yet. */
 export function Ladder({ book, agg, seeking, quotes }: { book: BookFrame | null; agg: string; seeking: boolean; quotes: QuotesFrame | null }) {

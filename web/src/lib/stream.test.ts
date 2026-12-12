@@ -134,3 +134,23 @@ describe('ladder centring', () => {
     expect(rows.some((r) => r.topAsk)).toBe(true);
   });
 });
+
+describe('feed gaps and long sessions (found replaying the 2-hour BTC session)', () => {
+  it('marks the book invalid on a gap frame, even though the server sends no new book frame', () => {
+    const m = new StreamModel();
+    m.apply(book(1, [['100.00', '1']], [['100.10', '1']]));
+    m.apply({ v: 1, type: 'gap', release_pos: 2, ts_exch_us: T0 + 10, reason: 'disconnect: idle 10s' });
+    expect(bookState(m.book)).toBe('invalid');
+    m.apply(book(9, [['100.00', '1']], [['100.10', '1']]));
+    expect(bookState(m.book)).toBe('two-sided');
+  });
+
+  it('counts every alert, and evicts INFO entries before warnings when the log is full', () => {
+    const m = new StreamModel();
+    m.apply({ v: 1, type: 'alert', ts_exch_us: T0, release_pos: 1, level: 'warn', code: 'FEED_GAP', product: 'BTC-USD', message: 'gap' });
+    for (let i = 0; i < 2000; i++) m.apply({ v: 1, type: 'alert', ts_exch_us: T0, release_pos: 2 + i, level: 'info', code: 'POST_ONLY_REJECT', product: 'BTC-USD', message: 'r' });
+    expect(m.counts).toMatchObject({ WARN: 1, INFO: 2000 });
+    expect(m.log.length).toBeLessThanOrEqual(500);
+    expect(m.log.some((l) => l.code === 'FEED_GAP')).toBe(true);
+  });
+});

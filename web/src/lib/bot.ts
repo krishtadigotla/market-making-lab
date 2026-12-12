@@ -90,8 +90,11 @@ export class BotState {
   desk: Record<string, DeskFrame> = {};
   risk: RiskFrame | null = null;
   quoteSeries: Record<string, QuotePoint[]> = {};
+  /** Bumped on every fill/markout change, so views can tell when to re-render. */
+  rev = 0;
 
   apply(f: BotFrame): void {
+    if (f.type === 'fill' || f.type === 'markout') this.rev++;
     switch (f.type) {
       case 'quotes': {
         this.quotes[f.product] = f;
@@ -123,6 +126,7 @@ export class BotState {
 
   /** Drop everything at or after `target` (it streams again after the seek). */
   seek(target: number, forward = false): void {
+    this.rev++;
     this.fills = this.fills.filter((x) => x.release_pos < target);
     for (const [k, r] of this.markouts) {
       for (const h of Object.keys(r)) if (r[+h].release_pos >= target) delete r[+h];

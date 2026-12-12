@@ -62,8 +62,8 @@ kbd.off { opacity: .6; }
 /* ladder */
 .ladcol { display: flex; flex-direction: column; }
 .ladder { flex: 1; min-height: 0; overflow: hidden; }
-.lrow { display: grid; grid-template-columns: 1fr 96px 1fr; height: var(--row); font: 12px "IBM Plex Mono", monospace; font-variant-numeric: tabular-nums; }
-.lrow > div { position: relative; display: flex; align-items: center; justify-content: flex-end; padding: 0 6px; white-space: nowrap; }
+.lrow { display: grid; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr); height: var(--row); font: 11px "IBM Plex Mono", monospace; font-variant-numeric: tabular-nums; }
+.lrow > div { position: relative; display: flex; align-items: center; justify-content: flex-end; padding: 0 4px; white-space: nowrap; }
 .lrow .px { justify-content: center; color: var(--muted); }
 .lrow .as { justify-content: flex-start; }
 .lrow .bar { position: absolute; top: 3px; bottom: 3px; z-index: 0; }
