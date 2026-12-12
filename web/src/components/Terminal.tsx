@@ -201,7 +201,7 @@ export function Terminal() {
               <div className="lrow lhead"><div>Bid</div><div style={{ justifyContent: 'center' }}>Price</div><div style={{ justifyContent: 'flex-start' }}>Ask</div></div>
               <Ladder book={book} agg={agg} seeking={m!.seekingTo != null} quotes={quotes} />
               <div className={'ladfoot num' + (bot ? ' four' : '')} title="best_bid, best_ask and mid fields of the latest book frame; ours from the quotes frame">
-                <div>{book?.valid && book.mid != null ? <>bid {group(book.best_bid!)} · ask {group(book.best_ask!)}</> : '—'}</div>
+                <div>{book?.valid && book.mid != null ? <>bid {group(padTo(book.best_bid!, dp.price))} · ask {group(padTo(book.best_ask!, dp.price))}</> : '—'}</div>
                 <div>{book?.valid && book.mid != null ? <>mid {group(book.mid)}</> : ''} <span className="muted">· book top {hello!.book_depth} · {hello!.conflation_ms} ms</span></div>
                 {bot && (['bid', 'ask'] as const).map((sd) => { const q = quotes?.[sd]; return <div key={sd} className="oursc" title="Our order, quotes frame: remaining @ price, state when not live, q = visible size ahead (min–max across the 3 fill models)">{sd} {q ? `${q.remaining}@${group(padTo(q.price, dp.price))}${q.state === 'live' ? '' : ` ${q.state}`} q ${queueText(q)}` : '—'}</div>; })}
               </div>
