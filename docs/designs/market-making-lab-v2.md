@@ -117,7 +117,7 @@ This is a frozen contract. A change bumps `v` and is written here first. Everyth
 | `gap` | sequence gap or disconnect in the recording | `release_pos`, `ts_exch_us` (null if unknown), `reason`. The book is `valid: false` until the next snapshot |
 | `error` | any failure | `code` (`MM-…`, see `docs/errors.md`), `message`, `fix` |
 
-Reserved for the bot (shape decided when the execution sim lands; not emitted yet): `quotes`, `fill`, `pnl`, `risk`, `alert`.
+The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`, `alert`) are defined in **stream format v1.1** below.
 
 **Client → server frames (replay only).** `{"type":"control","action":"play"}` · `"pause"` · `{"action":"speed","value":4}` · `{"action":"seek","release_pos":N}`. A seek rebuilds the book from the last snapshot at or before `N` and then sends a fresh `book`.
 
@@ -130,6 +130,53 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
 - Run `pip install -r requirements.txt` first; it now includes fastapi, uvicorn, websockets, zstandard and sortedcontainers.
 
 **Sessions on disk.** Recordings live in `sessions/<id>/` (git-ignored). `meta.json` holds `schema_version` 1, `products`, `status`, `counts`, `gap_log` and `fee_table`. `messages.jsonl.zst` holds one record per line: `{pos, conn, recv_ns, raw}` for messages, or `{pos, conn, recv_ns, marker}` for connect / disconnect / gap. The UI never reads these files directly; it uses the API above.
+
+### Backend → UI stream format v1.1: the bot (backend lane, frozen 2026-12-12; the UI builds these panels against it)
+**Versioning.**
+- v1.1 is **additive**. Every v1 frame is unchanged, and every frame still carries `v: 1`.
+- `v` is the major version and changes only on a breaking change. Additive changes raise `minor`, announced in `hello`.
+- The UI must ignore frame types it doesn't know. A v1.1 server talking to a v1 UI then works unchanged.
+- All v1 rules hold: decimal strings for prices, sizes and USD; integer `_us` exchange times; `release_pos` never decreases.
+
+**Vocabulary used below.**
+- **Models:** `"probabilistic"` (primary: drives quoting, inventory and limits), `"pessimistic"` and `"optimistic"` (shadow books: same orders, own fills).
+- **Fee tiers:** the keys of the session's stored fee table, currently `"retail"` and `"top"`. Every USD figure that depends on fees is given per tier, as `{retail: "…", top: "…"}`.
+- **Units:** USD amounts are decimal strings rounded to 1e-6, and bps are numbers rounded to 0.01. Inventory is a decimal string in base units (ETH).
+- **Products:** frames carry `product` only for the products the bot quotes, listed in `hello.bot.products`.
+
+**`hello` gains** `minor: 1` and `bot` (null when the session runs without the bot):
+- `products`: products the bot quotes.
+- `primary_model`: `"probabilistic"`. `models`: all three model names.
+- `fee_tiers`: tier names. `fee_table`: `{verified, retrieved, source}`, the stored table's metadata. **The UI shows "fees unverified" while `verified` is false.**
+- `latency_ms`: `{order, cancel}` (simulated, exchange time).
+- `params`: `{quote_size, max_position, max_loss_usd, risk_tier, skew_bps_per_unit, min_half_spread_bps, settle_s}`, numbers or decimal strings.
+- `markout_horizons_s`: `[1, 5, 10, 30]`. `adverse_horizon_s`: L = 1.
+- `analysis_grid_ms`: 50.
+
+**New server → client frames:**
+
+| type | When | Fields |
+|---|---|---|
+| `quotes` | Our resting orders changed (placed, went live, repriced, cancelled, filled) or their queue position changed; at most one per product per 50 ms window, sent with that window's `book` frame | `product`, `release_pos`, `ts_exch_us`, `bid`, `ask`. Each side is null or `{order_id, price, size, remaining, state, queue_ahead}`. `state` is `"pending"` (inside order latency), `"live"` or `"cancelling"` (inside cancel latency, can still fill). `queue_ahead` is `{probabilistic, pessimistic, optimistic}`, the visible size ahead of us (decimal string or null while pending); the ladder shows it as a range. `remaining` is the primary model's |
+| `fill` | Every fill, in every model | `product`, `release_pos`, `ts_exch_us`, `fill_id` (unique per stream), `model`, `order_id`, `side` (`"buy"`/`"sell"`, our side), `price`, `size`, `cause` (`"at_price"`: the queue ahead was consumed / `"trade_through"`: printed beyond our price), `trade_id` (Coinbase trade that filled it), `mid` (exact mid at the fill), `fee` (per tier), `inventory_after`, `queue_ahead_before` (all three models at that instant, for fill detail), `book` (top 10 levels per side at the fill, same shape as `book.bids`/`asks`; primary fills only, else null) |
+| `markout` | Each horizon of each fill as it matures (its exchange time passes) | `product`, `release_pos`, `fill_id`, `model`, `horizon_s`, `mid` (grid mid at fill time + horizon), `markout_usd`, `markout_bps` (positive = good for us), `dropped` (true if the window crossed a feed gap; then `mid` and the markout values are null) |
+| `pnl` | On every fill, and at least once per second | `product`, `release_pos`, `ts_exch_us`, `mark_mid`, `models`: per model `{inventory, cash, fills, volume_usd, fees, realized, unrealized, total, components}`, where `fees`, `realized` and `total` are per tier, and `components` = `{spread_capture, adverse_selection, later_drift, gap_drift, bucketing}` (fee-free; **identity: total[tier] = Σ components − fees[tier]**). `band`: per tier `{min, min_model, max, max_model, primary}`. `adverse_pending`: number of fills younger than L, whose adverse part still sits in `later_drift` |
+| `markouts` | Once per second | `product`, `model` (`"probabilistic"`), `grouping` (`"aggressor_size"`), `buckets`: `{all, small, medium, large}`, each `{n, mean_bps: {"1": …, "5": …, "10": …, "30": …}, ci95_bps: {…: [lo, hi]}}`. Means need n ≥ 5, otherwise null. Terciles come from the trade sizes seen so far in the session |
+| `desk` | Once per second | `product`, `model` (primary), `tier` (= `params.risk_tier`), `fills`, `fill_rate_per_min`, `edge_per_fill_bps` (mean 5 s markout), `two_sided_uptime` (share of valid-book time with both quotes live), `fees_bps` (fees / volume), `pnl_per_1m` (total / volume × 1e6), `sharpe_1s` (mean / std of 1-second MTM changes, unannualised), `max_drawdown_usd`, `realized_vol_bps` (std of 1 s mid log-returns over the last 60 s, in bps) |
+| `risk` | On every change, plus once per second | `ts_exch_us`, `release_pos`, `kill`: `{engaged, reason, since_us, by}`, where `by` is `"user"`, `"max_loss"` or null. `products`: per product `{inventory: {per model}, max_position, notional_usd (primary), pnl_min (min total across models at risk_tier), quoting: {bid, ask}, halted: null or "kill"/"feed_gap"/"settle"/"book_invalid"}` |
+| `alert` | Every event-log entry | `ts_exch_us`, `release_pos`, `level` (`"info"`/`"warn"`/`"halt"`), `code`, `product` or null, `message`. Codes: `KILL` (user), `MAX_LOSS` (auto kill), `RESUME`, `LIMIT` (side not quoted: max position), `FEED_GAP` (orders pulled instantly, quoting halted; the instant pull is the labelled exception), `SETTLE` (quoting resumes after snapshot + `settle_s`), `POST_ONLY_REJECT` (an order would have crossed when it went live) |
+
+**Kill state:**
+- KILL halts every product. Resting orders are cancelled with the cancel latency, and can still fill in that window, which `quotes.state = "cancelling"` shows.
+- Max loss triggers when any model's `total` at `risk_tier` falls to −`max_loss_usd` or below (plan rule: minimum across models).
+- **Resume** clears the kill. Quoting restarts at the back of the queue.
+
+**New client → server controls** (replay and live; recorded as timestamped events so a replay reproduces them):
+- `{"type":"control","action":"kill"}`.
+- `{"action":"resume","confirm":true}`. `confirm` must be true, otherwise `MM-API-003`.
+- Reserved for the ticket milestone (not implemented yet; returns `MM-API-005`): `{"action":"order","product","side","order_type":"limit"|"market","price","size"}`, `{"action":"cancel","order_id"}`, `{"action":"cancel_all"}` and `{"action":"params", …}`.
+
+**Determinism.** The bot runs in exchange time, on the release order. The same session with the same params and controls produces identical frames.
 
 ### Feasibility spike (build step 2): method, results and the headline decision
 `python3 -m mmlab spike <session>` (`mmlab/study/spike.py`) is a deliberately crude, pessimistic paper market maker on real tape. It is not the execution sim.
@@ -369,7 +416,7 @@ States to design: connecting, live, feed gap / resnapshot, market closed (SPY), 
 | No recording yet / replay loading | Replay picker: "No recordings — run `mmlab record`"; loading shows a progress bar plus the session name |
 | Lab not computed | "Run `mmlab lab` to compute the latency study (~N min)" plus the last result's date if any |
 | Calibration inconclusive / failing | Amber / red badge on every PnL band, linking to the calibration result |
-| Watch-only symbol (ETH/SOL before their slice; design review 2B) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes ETH"; PnL and markout panels say "bot not quoting this symbol" |
+| Watch-only symbol (BTC/SOL before their slice; design review 2B; headline decision 2026-12-12) | Ladder, chart and time & sales live; badge "WATCH ONLY — bot quotes ETH"; PnL and markout panels say "bot not quoting this symbol" |
 | Market closed (SPY, Headlines slice) | SPY row greyed with "market closed — next open <time>" |
 
 ### Scope: core vs next slices
