@@ -1,3 +1,4 @@
+import { streamPath, type Source } from './source';
 // Client for the backend stream (docs/designs/market-making-lab-v2.md, "Backend → UI stream format v1" and v1.1).
 // Everything shown comes from these frames; the browser keeps no book of its own.
 
@@ -101,7 +102,10 @@ export class StreamModel {
       case 'hello': {
         const h = c;
         this.hello = h;
-        this.note('INFO', `Replaying ${h.session.id} at ${h.speed}× · ${h.book_depth} levels per side · books conflated to ${h.conflation_ms} ms`, null, null);
+        const shape = `${h.book_depth} levels per side · books conflated to ${h.conflation_ms} ms`;
+        this.note('INFO', h.mode === 'live'
+          ? `Live: Coinbase public feed for ${h.products.join(', ')} · recording to sessions/${h.session.id} · ${shape}`
+          : `Replaying ${h.session.id} at ${h.speed}× · ${shape}`, null, null);
         if (h.bot) this.note(h.bot.fee_table.verified ? 'INFO' : 'WARN', `Paper bot on ${h.bot.products.join(', ')}: ${h.bot.models.length} fill models (primary ${h.bot.primary_model}), order/cancel latency ${h.bot.latency_ms.order}/${h.bot.latency_ms.cancel} ms${h.bot.fee_table.verified ? '' : ' · fees unverified'}`, null, null);
         return;
       }
@@ -132,7 +136,10 @@ export class StreamModel {
         this.status = c;
         this.at(c.release_pos, c.ts_exch_us);
         if (prev !== c.feed && c.feed !== 'replay' && c.feed !== 'live' && c.feed !== 'gap') {
-          this.note(c.feed === 'stale' ? 'WARN' : 'INFO', c.feed === 'ended' ? 'End of recording' : `Feed ${c.feed}`, c.ts_exch_us, c.release_pos);
+          const live = this.hello?.mode === 'live';
+          const msg = c.feed === 'ended' ? (live ? 'Live feed ended: the server stopped the hub and finalized the recording' : 'End of recording')
+            : c.feed === 'stale' ? 'Feed stale: nothing received from Coinbase for more than 2 s' : `Feed ${c.feed}`;
+          this.note(c.feed === 'stale' ? 'WARN' : 'INFO', msg, c.ts_exch_us, c.release_pos);
         }
         return;
       }
@@ -180,7 +187,7 @@ export class StreamModel {
 
 export type Conn = 'connecting' | 'open' | 'closed';
 
-/** One WebSocket per session. Seeks are coalesced: while one is in flight, only the latest target is kept. */
+/** One WebSocket per source. Seeks (replay only) are coalesced: while one is in flight, only the latest target is kept. */
 export class StreamClient {
   model = new StreamModel();
   conn: Conn = 'connecting';
@@ -188,9 +195,9 @@ export class StreamClient {
   private ws: WebSocket;
   private pendingSeek: number | null = null;
 
-  constructor(session: string, speed: number, private onChange: () => void) {
+  constructor(readonly source: Source, speed: number, private onChange: () => void) {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    this.ws = new WebSocket(`${proto}://${location.host}/api/stream?session=${encodeURIComponent(session)}&speed=${speed}`);
+    this.ws = new WebSocket(`${proto}://${location.host}${streamPath(source, speed)}`);
     this.ws.onopen = () => { this.conn = 'open'; onChange(); };
     this.ws.onclose = (e) => { this.conn = 'closed'; this.closeReason = e.reason || (e.wasClean ? 'closed' : `connection lost (code ${e.code})`); onChange(); };
     this.ws.onmessage = (e) => {
