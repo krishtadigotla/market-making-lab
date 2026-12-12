@@ -129,8 +129,14 @@ def test_hello_announces_minor_1_and_the_bot(client):
 def test_bot_can_be_turned_off(client):
     with client.websocket_connect("/api/stream?session=eth-usd-5m&speed=64&bot=0") as ws:
         assert ws.receive_json()["bot"] is None
-        for _ in range(300):
-            assert ws.receive_json()["type"] not in BOT_TYPES
+        n = 0
+        while True:
+            f = ws.receive_json()
+            assert f["type"] not in BOT_TYPES
+            n += 1
+            if f["type"] == "status" and f["feed"] == "ended":
+                break
+        assert n > 100
 
 
 def test_kill_and_confirmed_resume_over_the_socket(client):

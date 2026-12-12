@@ -180,6 +180,13 @@ class Alert:
     code: str
     product: str | None
     message: str
+    repeats: int = 0  # occurrences folded into this alert since the previous one of its kind
+
+
+# Codes that can fire many times a minute. One alert per (code, product) per window of exchange time;
+# the rest are counted (Desk.alert_counts, desk frames) and folded into the next alert's ``repeats``.
+NOISY_ALERTS = frozenset({"LIMIT", "POST_ONLY_REJECT"})
+ALERT_WINDOW_NS = 60 * 1_000_000_000
 
 
 @dataclass
@@ -223,7 +230,10 @@ class Desk:
                 {m: Ledger(self.rates) for m in MODELS})
         self.kill = {"engaged": False, "reason": None, "since_ns": None, "by": None}
         self.fills: list[Fill] = []
-        self.alerts: list[Alert] = []
+        self.alerts: list[Alert] = []  # what is shown (noisy codes aggregated)
+        self.alert_counts: dict[tuple, int] = {}  # (code, product) -> every occurrence
+        self._alert_last: dict[tuple, int] = {}
+        self._alert_held: dict[tuple, int] = {}
         self.now_ns = 0
         self.pos = 0
 
@@ -373,6 +383,19 @@ class Desk:
             self._alert("info", "POST_ONLY_REJECT", st.product, "an order would have crossed when it went live and was rejected")
 
     def _alert(self, level, code, product, message) -> None:
+        key = (code, product)
+        self.alert_counts[key] = self.alert_counts.get(key, 0) + 1
+        if code in NOISY_ALERTS:
+            last = self._alert_last.get(key)
+            if last is not None and self.now_ns - last < ALERT_WINDOW_NS:
+                self._alert_held[key] = self._alert_held.get(key, 0) + 1
+                return
+            self._alert_last[key] = self.now_ns
+            held = self._alert_held.pop(key, 0)
+            if held:
+                message += f" ({held} more since the last {code} alert)"
+            self.alerts.append(Alert(self.now_ns, self.pos, level, code, product, message, held))
+            return
         self.alerts.append(Alert(self.now_ns, self.pos, level, code, product, message))
 
 

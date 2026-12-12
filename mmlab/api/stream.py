@@ -82,6 +82,7 @@ class FrameBuilder:
                         "ts_exch_us": us(self.last_ts_exch_ns), "reason": ev.reason})
             self.feed = "gap"
             out.append(self.status_frame())
+            out += [self.book_frame(p) for p in self.books]  # valid: false until the next snapshot
         elif isinstance(ev, Heartbeat):
             pass
         return out
@@ -606,6 +607,7 @@ class BotFrames:
             "sharpe_1s": round(sharpe, 6) if sharpe is not None else None,
             "max_drawdown_usd": self.P.dec(mdd),
             "realized_vol_bps": rv,
+            "alert_counts": {c: n for (c, p), n in sorted(self.desk.alert_counts.items()) if p in (product, None)},
         }
 
     def risk_frame(self) -> dict:
@@ -636,4 +638,4 @@ class BotFrames:
 
     def _alert_frame(self, a) -> dict:
         return {"v": STREAM_VERSION, "type": "alert", "ts_exch_us": us(a.ts_exch_ns), "release_pos": a.pos,
-                "level": a.level, "code": a.code, "product": a.product, "message": a.message}
+                "level": a.level, "code": a.code, "product": a.product, "message": a.message, "repeats": a.repeats}

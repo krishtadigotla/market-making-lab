@@ -164,7 +164,7 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 | `markouts` | Once per second | `product`, `model` (`"probabilistic"`), `grouping` (`"aggressor_size"`), `buckets`: `{all, small, medium, large}`, each `{n, mean_bps: {"1": …, "5": …, "10": …, "30": …}, ci95_bps: {…: [lo, hi]}}`. Means need n ≥ 5, otherwise null. Terciles come from the trade sizes seen so far in the session |
 | `desk` | Once per second | `product`, `model` (primary), `tier` (= `params.risk_tier`), `fills`, `fill_rate_per_min`, `edge_per_fill_bps` (mean 5 s markout), `two_sided_uptime` (share of valid-book time with both quotes live), `fees_bps` (fees / volume), `pnl_per_1m` (total / volume × 1e6), `sharpe_1s` (mean / std of 1-second MTM changes, unannualised), `max_drawdown_usd`, `realized_vol_bps` (std of 1 s mid log-returns over the last 60 s, in bps) |
 | `risk` | On every change, plus once per second | `ts_exch_us`, `release_pos`, `kill`: `{engaged, reason, since_us, by}`, where `by` is `"user"`, `"max_loss"` or null. `products`: per product `{inventory: {per model}, max_position, notional_usd (primary), pnl_min (min total across models at risk_tier), quoting: {bid, ask}, halted: null or "kill"/"feed_gap"/"settle"/"book_invalid"}` |
-| `alert` | Every event-log entry | `ts_exch_us`, `release_pos`, `level` (`"info"`/`"warn"`/`"halt"`), `code`, `product` or null, `message`. Codes: `KILL` (user), `MAX_LOSS` (auto kill), `RESUME`, `LIMIT` (side not quoted: max position), `FEED_GAP` (orders pulled instantly, quoting halted; the instant pull is the labelled exception), `SETTLE` (quoting resumes after snapshot + `settle_s`), `POST_ONLY_REJECT` (an order would have crossed when it went live) |
+| `alert` | Every event-log entry | `ts_exch_us`, `release_pos`, `level` (`"info"`/`"warn"`/`"halt"`), `code`, `product` or null, `message`, `repeats` (v1.1 addition: occurrences folded in, see "UI-lane fixes"). Codes: `KILL` (user), `MAX_LOSS` (auto kill), `RESUME`, `LIMIT` (side not quoted: max position), `FEED_GAP` (orders pulled instantly, quoting halted; the instant pull is the labelled exception), `SETTLE` (quoting resumes after snapshot + `settle_s`), `POST_ONLY_REJECT` (an order would have crossed when it went live) |
 
 **Kill state:**
 - KILL halts every product. Resting orders are cancelled with the cancel latency, and can still fill in that window, which `quotes.state = "cancelling"` shows.
@@ -189,6 +189,25 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 - **`markout` frames** for horizons that never mature (session ended, or the window crossed a gap) are sent with `dropped: true` and null values. Every fill gets exactly one `markout` per horizon.
 - **Seek with the bot** re-runs the bot from the session start up to the target, at about 6,000 events/s without building frames: roughly 1 s per 2 minutes of recording before the target. Kill/resume controls before the target are replayed; any after it are discarded. After a seek, one `quotes` (if any) and one `risk` frame follow the `book` frames.
 - **Controls.** `kill`, and `resume` with `"confirm": true`, are implemented. `resume` without confirm returns `MM-API-003`, and so do `kill`/`resume` on a stream without the bot. `order`, `cancel`, `cancel_all` and `params` return `MM-API-005`.
+
+**UI-lane fixes (backend lane, 2026-12-12).** These four issues were raised by the UI lane. All are additive to v1.1, so `v` stays 1.
+1. **Replay rate (coalescing).**
+   - Replay sends each *snapshot* frame at most **10 times a second per product, in wall time** (`UI_SNAPSHOT_S = 0.1`). Snapshot frames are `book`, `quotes`, `pnl`, `risk`, `desk` and `markouts`.
+   - The newest frame of each kind is held and older ones are dropped.
+   - `book` and its `quotes` share one slot and go out together, so quotes never run ahead of the book drawn under them.
+   - These frames are never held: discrete frames (`trades`, `fill`, `markout`, `alert`, `gap`, `status`, `error`), an invalid `book`, and the final `pnl`.
+   - Everything held is sent before a pause takes effect, at the end, and when its interval is up.
+   - Measured on the 2-minute BTC fixture at 12×: **~690 frames/s before** (book 202, markout 211, quotes 88, fill 58, trades 51). After, snapshots are capped at ~60/s in total. What remains is the discrete per-fill stream (≈ 320/s at 12× on BTC; ETH is ~26/s), which the contract keeps discrete.
+   - LIVE runs at 1× and is not coalesced.
+   - The exchange-time conflation of `book` (50 ms) is unchanged, so offline frames, live = replay, and the tests on them are unaffected.
+2. **Book at a gap.** A `gap` is now followed (after its `status`) by one `book` per product with `valid: false`, empty sides, and null `mid` / `spread`. The next snapshot sends a valid `book` as before.
+3. **Controls are immediate.** The replay wait between recorded events wakes as soon as a control arrives. So `pause`, `seek`, `speed` and `kill` take effect within milliseconds even inside a quiet stretch (up to 5 s of recorded silence, the collapse threshold). The interrupted event is replayed after the control.
+4. **Alerts are aggregated.**
+   - `LIMIT` and `POST_ONLY_REJECT` alerts are shown at most once per minute of exchange time per product.
+   - The next one carries **`repeats`** (how many were folded in since the previous one; 0 otherwise) and says so in its message.
+   - Every other code is always sent.
+   - Full counts are kept in **`desk.alert_counts`** (`{code: n}` for that product plus desk-wide codes). Reports show them as `alerts` (every occurrence) and `alerts_shown`.
+   - Windows are in exchange time, so replay and live agree.
 
 ### LIVE mode: as built (backend lane, 2026-12-12)
 `WS /api/stream?mode=live` (default product ETH-USD; `product=A,B` for several; `bot=0` to watch without the bot) runs the paper bot on the **live Coinbase public feed**, through the same `FrameBuilder` + `BotFrames` as replay. **Paper only: mmlab has no order-sending code. The only frames sent to Coinbase are the public channel subscriptions (tested).**

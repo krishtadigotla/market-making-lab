@@ -264,7 +264,9 @@ def analyze_run(result, product: str | None = None) -> dict:
         "two_sided_uptime": st.two_sided_ns / st.valid_ns if st.valid_ns else None,
         "gaps": len(st.gaps),
         "kill": {**desk.kill},
-        "alerts": {code: sum(1 for a in desk.alerts if a.code == code) for code in sorted({a.code for a in desk.alerts})},
+        "alerts": {code: sum(n for (c, _), n in desk.alert_counts.items() if c == code)
+                   for code in sorted({c for c, _ in desk.alert_counts})},
+        "alerts_shown": len(desk.alerts),
         "models": models,
         "band": band,
         "vs_published_tiers": _vs_tiers(desk.fee_table, models),

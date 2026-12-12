@@ -25,6 +25,64 @@ SPEED_MIN, SPEED_MAX = 0.25, 64.0
 STATUS_EVERY_S = 1.0
 BATCH = 256  # events read per blocking step
 MAX_PAUSE_NS = 5_000_000_000  # recorded pauses longer than this (host sleep, outage) replay as instant
+UI_SNAPSHOT_S = 0.1  # replay sends each snapshot frame at most 10 times a second per product (wall time)
+
+
+class Coalescer:
+    """Replay-to-UI rate limit, in wall time. Snapshot frames (each replaces the last of its kind)
+    go out at most once per ``interval_s`` per product; the newest waits and older ones are dropped.
+    ``book`` and ``quotes`` share one slot so the bot's quotes never run ahead of the book drawn
+    under them. Discrete frames (trades, fill, markout, alert, gap, status, error) are never held,
+    and an invalid book (a gap) or a final pnl goes out at once. Everything held is sent before a
+    pause, at the end, and once its interval is up, even if nothing else arrives."""
+
+    SNAPSHOT = {"book": "bq", "quotes": "bq", "pnl": "pnl", "risk": "risk", "desk": "desk", "markouts": "markouts"}
+
+    def __init__(self, send, interval_s: float = UI_SNAPSHOT_S, clock=time.monotonic):
+        self._send, self.interval, self.clock = send, interval_s, clock
+        self.last: dict[tuple, float] = {}
+        self.held: dict[tuple, dict[str, dict]] = {}
+
+    def _slot(self, f: dict):
+        group = self.SNAPSHOT.get(f["type"])
+        if group is None or (f["type"] == "book" and not f["valid"]) or f.get("final"):
+            return None
+        return (group, f.get("product"))
+
+    async def send(self, f: dict) -> None:
+        slot = self._slot(f)
+        if slot is None:
+            group = self.SNAPSHOT.get(f["type"])
+            if group is not None:  # an immediate snapshot supersedes a held one of its kind
+                self.held.get((group, f.get("product")), {}).pop(f["type"], None)
+            await self._send(f)
+            return
+        self.held.setdefault(slot, {})[f["type"]] = f
+        if self.clock() - self.last.get(slot, float("-inf")) >= self.interval:
+            await self._release(slot)
+
+    async def _release(self, slot) -> None:
+        frames = self.held.pop(slot, {})
+        self.last[slot] = self.clock()
+        for t in ("book", "quotes", slot[0]):
+            if t in frames:
+                await self._send(frames.pop(t))
+
+    def next_due(self) -> float | None:
+        due = [self.last.get(s, float("-inf")) + self.interval for s, fr in self.held.items() if fr]
+        return min(due) if due else None
+
+    async def flush_due(self) -> None:
+        now = self.clock()
+        for s in [s for s, fr in self.held.items() if fr and now - self.last.get(s, float("-inf")) >= self.interval]:
+            await self._release(s)
+
+    async def flush_all(self) -> None:
+        for s in [s for s, fr in self.held.items() if fr]:
+            await self._release(s)
+
+    def drop_all(self) -> None:
+        self.held.clear()
 
 
 def session_summary(path: Path) -> dict:
@@ -240,6 +298,8 @@ class ReplaySession:
         self.total = max(1, summary.get("records") or 1)
         self.playing = True
         self.controls: asyncio.Queue = asyncio.Queue()
+        self._control_arrived = asyncio.Event()
+        self.out = Coalescer(ws.send_json)
 
     def _status(self, fb: FrameBuilder) -> dict:
         ended = fb.feed == "ended"
@@ -255,6 +315,18 @@ class ReplaySession:
                 await self.ws.send_json(error_frame("MM-API-003", "control frame is not JSON", "send {\"type\":\"control\",...}"))
                 continue
             await self.controls.put(msg)
+            self._control_arrived.set()
+
+    async def _wait(self, timeout: float | None) -> bool:
+        """Sleep up to ``timeout`` s (None = until a control); True as soon as a control arrives."""
+        if not self.controls.empty():
+            return True
+        self._control_arrived.clear()
+        try:
+            await asyncio.wait_for(self._control_arrived.wait(), timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     @staticmethod
     def _fast_forward(path: Path, target: int):
@@ -291,11 +363,13 @@ class ReplaySession:
                     self.playing, anchor_wall = True, None
                 elif action == "pause":
                     self.playing = False
+                    await self.out.flush_all()  # the paused screen shows the state at the pause
                 elif action == "speed":
                     self.speed, anchor_wall = clamp_speed(msg.get("value", 1)), None
                 elif action == "seek":
                     target = int(msg.get("release_pos", 0))
                     fb, it, pending = await asyncio.to_thread(self._fast_forward, self.path, target)
+                    self.out.drop_all()
                     if self.bf is not None:
                         # controls after the seek target no longer happened
                         self.bot_controls = [c for c in self.bot_controls if c[0] <= target]
@@ -332,7 +406,7 @@ class ReplaySession:
                 await self.ws.send_json(self._status(fb))
 
             if not self.playing:
-                await asyncio.sleep(0.05)
+                await self._wait(None)
                 continue
 
             batch = [pending] if pending is not None else []
@@ -340,10 +414,11 @@ class ReplaySession:
             batch += await asyncio.to_thread(lambda: [e for _, e in zip(range(BATCH), it)])
             if not batch:
                 for f in fb.flush():
-                    await self.ws.send_json(f)
+                    await self.out.send(f)
                 if self.bf is not None and fb.feed != "ended":
                     for f in self.bf.flush():
-                        await self.ws.send_json(f)
+                        await self.out.send(f)
+                await self.out.flush_all()
                 fb.feed = "ended"
                 await self.ws.send_json(self._status(fb))
                 # stay open for seek/play controls after the end
@@ -357,15 +432,23 @@ class ReplaySession:
                     anchor_wall, anchor_recv = time.monotonic(), ev.recv_ns
                 prev_recv = ev.recv_ns
                 due = anchor_wall + (ev.recv_ns - anchor_recv) / 1e9 / self.speed
-                delay = due - time.monotonic()
-                if delay > 0:
-                    await asyncio.sleep(delay)
+                interrupted = False
+                while (now := time.monotonic()) < due:
+                    held = self.out.next_due()
+                    if await self._wait(due - now if held is None else max(0.0, min(due, held) - now)):
+                        interrupted = True
+                        break
+                    await self.out.flush_due()
+                if interrupted:  # a control arrived during a quiet stretch: handle it now, replay ev after
+                    it = _chain(batch[i:], it)
+                    break
                 frames = fb.apply(ev)
                 for f in frames:
-                    await self.ws.send_json(f)
+                    await self.out.send(f)
                 if self.bf is not None:
                     for f in self.bf.apply(ev, frames):
-                        await self.ws.send_json(f)
+                        await self.out.send(f)
+                await self.out.flush_due()
                 now = time.monotonic()
                 if now - last_status >= STATUS_EVERY_S:
                     await self.ws.send_json(self._status(fb))
