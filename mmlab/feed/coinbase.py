@@ -11,6 +11,7 @@ confirmed against the live feed on 2026-12-11:
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -35,9 +36,14 @@ def parse_ts_ns(ts: str) -> int:
     whole, _, frac = body.partition(".")
     if frac and (not frac.isdigit() or len(frac) > 9):
         raise ValueError(f"bad fractional seconds: {ts!r}")
-    base = datetime.strptime(whole, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-    secs = int(base.timestamp())
-    return secs * 1_000_000_000 + int((frac or "0").ljust(9, "0"))
+    return _whole_seconds(whole) * 1_000_000_000 + int((frac or "0").ljust(9, "0"))
+
+
+@lru_cache(maxsize=4096)
+def _whole_seconds(whole: str) -> int:
+    """Epoch seconds of ``YYYY-MM-DDTHH:MM:SS`` (UTC). Cached: a recording repeats each second
+    dozens of times, and strptime was most of the replay decode time."""
+    return int(datetime.strptime(whole, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
 
 
 @dataclass(frozen=True)

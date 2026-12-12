@@ -3,16 +3,24 @@
 Replay pacing follows recorded local receive time (``recv_ns``), so a 1x replay feels like
 the live feed did, gaps included. Seeking restores the nearest checkpoint (checkpoints.py) and
 replays at most two minutes of recording. A session without an index gets one built in the
-background on first open; until it is ready a seek fast-forwards from the start.
+background on first open; until it is ready a seek fast-forwards from the start. With the paper
+bot, a seek also re-runs the bot from the viewer's nearest saved bot state (``BotSnapshots``, at
+most 4 per viewer) or from the session start.
 """
 from __future__ import annotations
 
 import asyncio
+import copyreg
+import importlib
+import io
 import json
+import pickle
 import re
 import time
+import types
 from pathlib import Path
 
+import zstandard
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -321,19 +329,78 @@ def make_bot(path: Path, products: list[str]) -> BotFrames | None:
         return None
 
 
-def rebuild_bot(path: Path, products: list[str], target: int, controls: list) -> BotFrames | None:
-    """Bot state just before release position ``target``: the bot is deterministic, so it is re-run
-    from the session start with the same controls (≈ 6,000 events/s, no frames built)."""
-    bf = make_bot(path, products)
-    if bf is None:
+BOT_SNAPSHOTS_MAX = 4  # per viewer, oldest dropped: ≤ ~1.7 MB each as stored (≤ ~9 MB unpacked), ~7 MB a viewer
+BOT_SNAPSHOT_EVERY = 8_000  # records between snapshots taken while the bot is re-run (≈ 1.3 s of re-run)
+
+
+class _Pickler(pickle.Pickler):
+    # the bot holds a module reference (the PnL study): store it by name. A dispatch table keeps
+    # pickling in C (a persistent_id hook is called for every object and is 4x slower)
+    dispatch_table = copyreg.dispatch_table.copy()
+    dispatch_table[types.ModuleType] = lambda m: (importlib.import_module, (m.__name__,))
+
+
+class BotSnapshots:
+    """One viewer's saved bot states, so a seek re-runs the bot from the nearest one instead of the
+    session start. Each entry is the bot after record ``pos`` with the controls it had applied;
+    it is only reused while the viewer's control history still starts with those controls.
+    At most ``max_n`` are kept (oldest dropped), stored pickled and zstd-compressed."""
+
+    def __init__(self, max_n: int = BOT_SNAPSHOTS_MAX):
+        self.max_n = max_n
+        self.items: list[tuple[int, tuple, bytes]] = []  # (pos, applied controls, blob), oldest first
+
+    def put(self, pos: int, applied: list, bf: BotFrames) -> None:
+        self.items = [it for it in self.items if it[0] != pos]
+        buf = io.BytesIO()
+        _Pickler(buf, protocol=5).dump(bf)
+        self.items.append((pos, tuple(applied), zstandard.ZstdCompressor(level=1).compress(buf.getvalue())))
+        del self.items[:-self.max_n]
+
+    def best(self, target: int, controls: list) -> tuple[int, int, BotFrames] | None:
+        """The latest usable state before ``target``: (pos, number of controls applied, bot)."""
+        ordered = sorted(controls, key=lambda c: c[0])
+        for pos, applied, blob in sorted(self.items, key=lambda it: it[0], reverse=True):
+            n = len(applied)
+            if pos < target and tuple(ordered[:n]) == applied and all(c[0] > pos for c in ordered[n:]):
+                bf = pickle.loads(zstandard.ZstdDecompressor().decompress(blob))
+                return pos, n, bf
         return None
-    pending = sorted(controls, key=lambda c: c[0])
-    for ev in replay_events(path):
+
+    @property
+    def nbytes(self) -> int:
+        return sum(len(b) for _, _, b in self.items)
+
+
+def rebuild_bot(path: Path, products: list[str], target: int, controls: list,
+                snaps: BotSnapshots | None = None) -> BotFrames | None:
+    """Bot state just before release position ``target``. The bot is deterministic, so it is re-run
+    with the same controls (≈ 6,000 records/s, no frames built) from the nearest saved state in
+    ``snaps`` before the target, or from the session start; on the way it saves a state every
+    ``BOT_SNAPSHOT_EVERY`` records into ``snaps``."""
+    ordered = sorted(controls, key=lambda c: c[0])
+    base = snaps.best(target, ordered) if snaps is not None else None
+    if base is None:
+        bf, last, n = make_bot(path, products), -1, 0
+        if bf is None:
+            return None
+    else:
+        last, n, bf = base
+    pending, applied = ordered[n:], ordered[:n]
+    for ev in replay_events(path, last + 1):
         if ev.pos >= target:
             break
+        if ev.pos != last:  # record ``last`` is complete: a clean point to save
+            if snaps is not None and last >= 0 and ev.pos // BOT_SNAPSHOT_EVERY > last // BOT_SNAPSHOT_EVERY:
+                snaps.put(last, applied, bf)
+            last = ev.pos
         while pending and pending[0][0] <= ev.pos:
-            bf.desk.control(pending.pop(0)[1])
+            c = pending.pop(0)
+            bf.desk.control(c[1])
+            applied.append(c)
         bf.apply(ev, [], quiet=True)
+    if snaps is not None and last >= 0 and (base is None or last > base[0]):
+        snaps.put(last, applied, bf)  # the seek target itself: the next seek usually starts near it
     for _, action in pending:
         bf.desk.control(action)
     return bf
@@ -345,6 +412,7 @@ class ReplaySession:
         self.bot_on = bot
         self.bf: BotFrames | None = make_bot(path, summary["products"]) if bot else None
         self.bot_controls: list = []  # (release_pos, action), replayed on seek
+        self.bot_snaps = BotSnapshots()  # saved bot states that make seeks fast (≤ 4 per viewer)
         self.total = max(1, summary.get("records") or 1)
         self.playing = True
         self.controls: asyncio.Queue = asyncio.Queue()
@@ -433,7 +501,7 @@ class ReplaySession:
                         # controls after the seek target no longer happened
                         self.bot_controls = [c for c in self.bot_controls if c[0] <= target]
                         self.bf = await asyncio.to_thread(rebuild_bot, self.path, self.summary["products"],
-                                                          target, self.bot_controls)
+                                                          target, self.bot_controls, self.bot_snaps)
                     for product in fb.books:
                         await self.ws.send_json(fb.book_frame(product))
                     if self.bf is not None:

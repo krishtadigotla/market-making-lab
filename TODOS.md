@@ -72,6 +72,13 @@
 - **Context:** The study ships first as static charts plus a README note (gate d2a). The Lab UI comes after the terminal. Use DESIGN.md tokens.
 - **Depends on:** the offline Latency Lab results existing.
 
+### Shared bot-state checkpoints from `mmlab index` (live-hosting milestone)
+- **What:** write bot-state checkpoints when a session is indexed (every ~8,000 records, beside the book checkpoints in `<session>/checkpoints/`), shared by every viewer, so even a viewer's first jump deep into a session is fast. Option (c) of QA run 2's ISSUE-002.
+- **Why:** per-viewer snapshots (capped at 4, ~7 MB per viewer as stored) only speed up seeks near where that viewer has already been; a first jump still re-runs the bot from the start (7.9 s to the middle and 14.8 s near the end of the 2-hour ETH session).
+- **Pros:** fast first seeks for everyone; disk, not RAM. **Cons:** the checkpoint must be invalidated when bot params, the fee table or the engine change (key it on their hash), and it only covers the default bot with no kill/resume history.
+- **Context:** overlaps R1's bot-state checkpoint for daily rotation in `docs/designs/v2-eng-check.md`.
+- **Depends on:** the live-hosting slice gate below.
+
 ### Live-hosting slice gate (v2, from eng check 2026-12-12)
 - **What:** before building live hosting (design 1B/3C: LIVE first screen, visitor sandboxes, owner login), re-check decisions R1–R5 in `docs/designs/v2-eng-check.md` against the built exec sim and live source. Then resolve outside-voice findings 2, 4, 5, 10, 11, 12, 14, 15 and 18 with /plan-eng-review.
 - **Why:** live hosting was deferred (D10). The known problems only show against real code:
@@ -107,11 +114,6 @@
 - **Context:** owner deferred it on 2026-12-12; the replay-only host does not record.
 - **Depends on:** the live-hosting slice gate above.
 
-### Seek with the bot takes 7–23 s on a 2-hour session (QA run 2 2026-12-12, ISSUE-002, medium)
-- **What:** every seek re-runs the bot from the session start (plan: about 1 s per 2 min of recording). Measured on ETH `20261212T043347Z` while paused: 30k → 6.9 s, 61k → 11.7 s, 100k → 20.2 s, 120k → 23.3 s. The UI shows "Seeking… N s" throughout.
-- **Options:** (a) keep bot snapshots per viewer every ~10k events (measured: 9–11 MB pickled at the end of a 2-hour session, 0.36 s to take, 0.18 s to restore), so seeks cost ≤ ~2 s but a viewer can hold ~100 MB; (b) only continue the current bot on forward seeks (no memory, helps "skip ahead" only); (c) bot-state checkpoints written by `mmlab index`, shared by all viewers (disk, not RAM; overlaps R1's bot-state checkpoint).
-- **Where:** backend (`mmlab/api/server.py` `rebuild_bot`). Needs an owner decision because of the demo host's memory.
-
 ### LIVE top bar overflows 1280 px; ⌘K and ? are off-screen (QA run 2 2026-12-12, ISSUE-003, medium)
 - **What:** in LIVE the recording path and feed latency widen the top bar: page scrollWidth 1363 px at a 1280 px viewport, ⌘K ends at 1327 px and ? at 1363 px. Hotkeys still work. Evidence: `.gstack/qa-reports/run-20261212T173028Z/screenshots/live.png`.
 - **Where:** web (UI lane).
@@ -131,3 +133,4 @@
 ## Completed
 - QA 2026-12-12: KILL clipped at the 1280 px fallback (ISSUE-001, 1c5fa6d); forward seek mixed old and new state with no "seeking…" (ISSUE-002, 0208e4c).
 - QA run 2 2026-12-12 (recorder lane): a seek left the PnL, quotes, markouts and desk panels at the old position (ISSUE-001, 73b8317).
+- QA run 2 2026-12-12 (recorder lane): seeks with the bot re-ran it from the session start, 7–23 s on a 2-hour session (ISSUE-002): per-viewer bot snapshots, at most 4 per viewer; mid-session seeks ≤ 3 s once nearby.
