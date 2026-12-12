@@ -56,3 +56,20 @@ export function microprice(bb: string, qb: string, ba: string, qa: string, outDp
   const num = (B * QA + A * QB) * 10n ** BigInt(outDp - pd);
   return fromUnits((2n * num + den) / (2n * den), outDp);
 }
+
+/**
+ * Pad the fraction with zeros to `d` decimals so a column lines up: ("1459.4", 2) → "1459.40".
+ * Exact: digits are only added, never dropped (a string with more decimals is returned as is).
+ */
+export function padTo(s: string, d: number): string {
+  const have = decimals(s);
+  if (have >= d) return s;
+  return (have ? s : `${s}.`) + '0'.repeat(d - have);
+}
+
+/** The most decimals a book frame's prices and sizes carry: the widths the tapes pad to. */
+export function bookDecimals(levels: [string, string][]): { price: number; size: number } {
+  let price = 0, size = 0;
+  for (const [p, q] of levels) { price = Math.max(price, decimals(p)); size = Math.max(size, decimals(q)); }
+  return { price, size };
+}

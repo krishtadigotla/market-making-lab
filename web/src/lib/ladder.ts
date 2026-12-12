@@ -39,11 +39,14 @@ function bucket(levels: Level[], side: 'bid' | 'ask', agg: bigint, pd: number, s
  * `n` rows centred on the mid between the touches. `center` is the bucket kept in the middle between calls (so the
  * ladder only recentres when the touch leaves the middle third); pass back the returned one.
  */
-export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigint | null, quotes: QuotesFrame | null = null): { rows: LadderRow[]; center: bigint | null; aggOk: boolean } {
+/** Where a spread too wide for the ladder is folded: after row `after`, `empty` price buckets with no size. */
+export type LadderGap = { after: number; empty: number; spread: string; ours: { side: 'bid' | 'ask'; price: string }[] };
+
+export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigint | null, quotes: QuotesFrame | null = null): { rows: LadderRow[]; center: bigint | null; aggOk: boolean; gap: LadderGap | null } {
   const all = [...b.bids, ...b.asks];
-  if (!all.length) return { rows: [], center: null, aggOk: true };
+  if (!all.length) return { rows: [], center: null, aggOk: true, gap: null };
   const pd = Math.max(...all.map((l) => decimals(l[0]))), sd = Math.max(...all.map((l) => decimals(l[1])));
-  if (decimals(aggStr.replace(/0+$/, '').replace(/\.$/, '')) > pd) return { rows: [], center, aggOk: false };
+  if (decimals(aggStr.replace(/0+$/, '').replace(/\.$/, '')) > pd) return { rows: [], center, aggOk: false, gap: null };
   const agg = toUnits(trimTo(aggStr, 0), pd), adp = decimals(trimTo(aggStr, 0));
   const bm = bucket(b.bids, 'bid', agg, pd, sd), am = bucket(b.asks, 'ask', agg, pd, sd);
   const qd = Math.max(pd, quotes?.bid ? decimals(quotes.bid.price) : 0, quotes?.ask ? decimals(quotes.ask.price) : 0);
@@ -56,15 +59,15 @@ export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigi
   let c = center ?? top;
   const idx = Number((c - top) / agg) + Math.floor(n / 2);
   if (idx < third || idx > n - third) c = top;
+  // The kept centre is only a steadiness aid: if either touch would fall off the ladder, recentre.
+  const off = (k: bigint | undefined) => k != null && (k > c + half * agg || k < c - (BigInt(n) - 1n - half) * agg);
+  if (off(bk[0]) || off(ak[0])) c = top;
   const cum = (keys: bigint[], m: Map<bigint, bigint>) => { let s = 0n; const r = new Map<bigint, number>(); for (const k of keys) { s += m.get(k)!; r.set(k, Number(s) / 10 ** sd); } return r; };
   const cb = cum(bk, bm), ca = cum(ak, am);
   const deepB = bk[bk.length - 1], deepA = ak[ak.length - 1];
-  const rows: LadderRow[] = [];
-  for (let i = 0n; i < BigInt(n); i++) {
-    const k = c + (half - i) * agg;
-    if (k <= 0n) break;
+  const mk = (k: bigint): LadderRow => {
     const bq = bm.get(k), aq = am.get(k);
-    rows.push({
+    return ({
       key: k.toString(), price: group(trimTo(fromUnits(k, pd), adp)),
       bid: bq == null ? null : fromUnits(bq, sd), ask: aq == null ? null : fromUnits(aq, sd),
       cumB: cb.get(k) ?? 0, cumA: ca.get(k) ?? 0,
@@ -73,6 +76,24 @@ export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigi
       topBid: k === bk[0], topAsk: k === ak[0],
       ourBid: k === ourB ? quotes!.bid : null, ourAsk: k === ourA ? quotes!.ask : null,
     });
+  };
+  // A spread too wide for the ladder (it would leave under 3 rows of depth a side): show the asks down to the best ask, one gap row, then the bids from the best
+  // bid, so both touches are always on screen. The gap row says how many empty prices it stands for.
+  if (bk[0] != null && ak[0] != null && (ak[0] - bk[0]) / agg + 1n > BigInt(n - 6)) { // fewer than 3 depth rows a side otherwise
+    const nA = Math.floor((n - 1) / 2), nB = n - 1 - nA;
+    const rows: LadderRow[] = [];
+    for (let i = nA - 1; i >= 0; i--) rows.push(mk(ak[0] + BigInt(i) * agg));
+    for (let i = 0; i < nB; i++) { const k = bk[0] - BigInt(i) * agg; if (k <= 0n) break; rows.push(mk(k)); }
+    const empty = (ak[0] - bk[0]) / agg - 1n;
+    // Our quotes inside the folded spread have no row of their own: the gap row names them.
+    const inside = (['bid', 'ask'] as const).filter((sd) => { const k = sd === 'bid' ? ourB : ourA; return k != null && k > bk[0] && k < ak[0]; }).map((sd) => ({ side: sd, price: group(quotes![sd]!.price) }));
+    return { rows, center: null, aggOk: true, gap: { after: nA - 1, empty: Number(empty), spread: fromUnits(ak[0] - bk[0], pd), ours: inside } };
   }
-  return { rows, center: c, aggOk: true };
+  const rows: LadderRow[] = [];
+  for (let i = 0n; i < BigInt(n); i++) {
+    const k = c + (half - i) * agg;
+    if (k <= 0n) break;
+    rows.push(mk(k));
+  }
+  return { rows, center: c, aggOk: true, gap: null };
 }

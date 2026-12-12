@@ -1,9 +1,9 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { group } from '../lib/decimal';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { bookDecimals, group, padTo } from '../lib/decimal';
 import { AGGS, LADDER_LABEL } from '../lib/ladder';
 import { bookState, type LogEntry, type Trade } from '../lib/stream';
 import { useSessionList, useStream } from '../lib/useStream';
-import { DEFAULT_LIVE_PRODUCT, LATENCY_SOURCE, MODE_LABEL, MODE_TITLE, PAPER, latencyText, modeOf, sourceFromSearch, type Mode, type Source } from '../lib/source';
+import { DEFAULT_LIVE_PRODUCT, LATENCY_SOURCE, MODE_LABEL, MODE_TITLE, PAPER, latencyText, modeOf, searchFor, sessionFromSearch, sourceFromSearch, sourceKey, type Mode, type Source } from '../lib/source';
 import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
 import { DeskPanel, FillsTable, InventoryPanel, MarkoutsPanel, PnlPanel, TierSelect, usd } from './BotPanels';
@@ -18,20 +18,21 @@ const FEED_COLOR: Record<string, string> = { replay: 'var(--profit)', live: 'var
 /** Terminal, layout 1C: a recording (REPLAY, session timeline under the grid) or the live feed (LIVE), bot panels in place. */
 export function Terminal() {
   const [list, reloadList] = useSessionList();
-  const [selId, setSelId] = useState<string | null>(null);
-  const sessions = useMemo(() => (list.kind === 'ready' ? list.sessions : []), [list]);
-  useEffect(() => { if (list.kind === 'ready' && selId === null && list.sessions.length) setSelId(list.sessions[0].id); }, [list, selId]);
   const initial = useMemo(() => sourceFromSearch(location.search), []);
+  const [selId, setSelId] = useState<string | null>(() => sessionFromSearch(location.search));
+  const sessions = useMemo(() => (list.kind === 'ready' ? list.sessions : []), [list]);
+  // ?session= from the URL is kept only if the server lists it; otherwise the newest recording.
+  useEffect(() => { if (list.kind === 'ready' && list.sessions.length && !list.sessions.some((x) => x.id === selId)) setSelId(list.sessions[0].id); }, [list, selId]);
   const [asked, setAsked] = useState<Mode>(initial.mode);
   const [liveProduct, setLiveProduct] = useState(initial.product);
   const [attempt, setAttempt] = useState(0);
-  const source: Source | null = asked === 'live' ? { kind: 'live', product: liveProduct } : selId ? { kind: 'replay', session: selId } : null;
+  const listed = list.kind === 'ready' && sessions.some((x) => x.id === selId);
+  const source: Source | null = asked === 'live' ? { kind: 'live', product: liveProduct } : selId && listed ? { kind: 'replay', session: selId } : null;
+  const srcKey = source ? sourceKey(source) : '';
   useEffect(() => {
-    const q = new URLSearchParams(location.search);
-    if (asked === 'live') { q.set('mode', 'live'); q.set('product', liveProduct); } else { q.delete('mode'); q.delete('product'); }
-    const qs = q.toString();
-    history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
-  }, [asked, liveProduct]);
+    if (!source) return;
+    history.replaceState(null, '', `${location.pathname}${searchFor(source, location.search)}`);
+  }, [srcKey]); // eslint-disable-line react-hooks/exhaustive-deps -- the key is the source's identity
   const liveProducts = useMemo(() => [...new Set([DEFAULT_LIVE_PRODUCT, liveProduct, ...sessions.flatMap((x) => x.products)])].sort(), [sessions, liveProduct]);
   const { client } = useStream(source, attempt);
 
@@ -101,6 +102,13 @@ export function Terminal() {
   const risk = bs?.risk ?? null;
   const kill = risk?.kill ?? null;
   const quotes = bs?.quotes[product] ?? null;
+  // Column widths for prices and sizes: the most decimals any book frame of this source has carried.
+  // Padding with zeros only adds digits, so every figure stays exactly as sent.
+  const dpRef = useRef({ key: '', price: 0, size: 0 });
+  if (dpRef.current.key !== srcKey) dpRef.current = { key: srcKey, price: 0, size: 0 };
+  if (book) { const d = bookDecimals([...book.bids, ...book.asks]); dpRef.current.price = Math.max(dpRef.current.price, d.price); dpRef.current.size = Math.max(dpRef.current.size, d.size); }
+  const dp = { price: dpRef.current.price, size: dpRef.current.size };
+  const base = product.split('-')[0] || '';
   const feed = client?.conn === 'closed' ? 'disconnected' : client?.conn === 'connecting' ? 'connecting' : st?.feed ?? 'connecting';
 
   return (
@@ -116,7 +124,7 @@ export function Terminal() {
             {products.length ? products.map((p) => <option key={p}>{p}</option>) : <option value="">—</option>}
           </select>
         )}
-        <div className="seg" role="tablist" aria-label="View">
+        <div className="seg view-seg" role="tablist" aria-label="View">
           <button role="tab" aria-selected={view === 'term'} onClick={() => setView('term')}>Terminal</button>
           <button role="tab" aria-selected={view === 'lab'} onClick={() => setView('lab')}>Lab</button>
         </div>
@@ -124,8 +132,8 @@ export function Terminal() {
           {(['live', 'replay'] as const).map((k) => <button key={k} className={k} aria-pressed={asked === k} title={MODE_TITLE[k]} onClick={() => setAsked(k)}>{MODE_LABEL[k]}</button>)}
         </div>
         {asked === 'live' ? (
-          <span className="mini num muted" title="hello.session.id: every live session is also a recording; it appears in the session list once it ends">{ses ? `recording → sessions/${ses.id}` : 'live session starting…'}</span>
-        ) : <select aria-label="Recorded session" value={selId ?? ''} onChange={(e) => setSelId(e.target.value)} disabled={list.kind !== 'ready' || !sessions.length}>
+          <span className="mini num muted rec-path" title="hello.session.id: every live session is also a recording; it appears in the session list once it ends">{ses ? `recording → sessions/${ses.id}` : 'live session starting…'}</span>
+        ) : <select className="ses-sel" aria-label="Recorded session" value={selId ?? ''} onChange={(e) => setSelId(e.target.value)} disabled={list.kind !== 'ready' || !sessions.length}>
           {!sessions.length && <option value="">no sessions</option>}
           {sessions.map((s) => (
             <option key={s.id} value={s.id}>
@@ -142,7 +150,7 @@ export function Terminal() {
         {client && live && client.conn === 'closed' && <button onClick={() => setAttempt((a) => a + 1)} title="Open the live stream again; it resumes from the current state">Reconnect</button>}
         {live && <span className="num" title={LATENCY_SOURCE}><span className="k">Feed latency</span> {latencyText(st, mode)} <span className="muted mini">· status frame</span></span>}
         <span className="num clock" title="Latest Coinbase exchange timestamp in the stream"><span className="k">Exch</span> {tUs != null ? `${utc(tUs / 1000)} UTC` : '--:--:--.--- UTC'}</span>
-        <button onClick={() => setOverlay('palette')} title="Command palette (⌘K / Ctrl+K)">⌘K</button>
+        <button className="palette-btn" onClick={() => setOverlay('palette')} title="Command palette (⌘K / Ctrl+K)">⌘K</button>
         <button onClick={() => setOverlay('keys')} aria-label="Hotkeys">?</button>
       </header>
 
@@ -153,17 +161,17 @@ export function Terminal() {
         ) : (
           <>
             <span title="Release position from the stream / records in the session (mmlab serve)"><span className="k">Msg</span><span className="num">{tp ? `${int(Math.max(0, tp.pos) + 1)} / ${int(total)}` : '—'}</span></span>
-            <span title="duration_s from /api/sessions: recorder start to end, local clock"><span className="k">Rec</span><span className="num">{ses?.duration_s != null ? `${ses.duration_s} s` : '—'}</span></span>
+            <span className="rec-dur" title="duration_s from /api/sessions: recorder start to end, local clock"><span className="k">Rec</span><span className="num">{ses?.duration_s != null ? `${ses.duration_s} s` : '—'}</span></span>
           </>
         )}
         <span title={bot ? `pnl frame, tier ${tier}: primary (${bot.primary_model}) total, then the band min … max across the 3 fill models` : BOT_OFF}><span className="k">PnL {tier}</span>
-          {band ? <span className="num"><b className={band.primary.startsWith('-') ? 'neg' : /[1-9]/.test(band.primary) ? 'pos' : ''}>{usd(band.primary)}</b> <span className="muted">[{usd(band.min)} … {usd(band.max)}]</span></span> : <span className="muted">—</span>}</span>
-        <span title={bot ? 'risk frame: primary inventory / max position' : BOT_OFF}><span className="k">Inv</span><span className="num">{risk && risk.products[product] ? `${risk.products[product].inventory[bot!.primary_model]} / ±${risk.products[product].max_position}` : '—'}</span></span>
+          {band ? <span className="num"><b className={band.primary.startsWith('-') ? 'neg' : /[1-9]/.test(band.primary) ? 'pos' : ''}>{usd(band.primary)}</b> <span className="muted"><span className="band-range">[{usd(band.min)} … {usd(band.max)}] </span>USD</span></span> : <span className="muted">—</span>}</span>
+        <span title={bot ? 'risk frame: primary inventory / max position' : BOT_OFF}><span className="k">Inv</span><span className="num">{risk && risk.products[product] ? `${risk.products[product].inventory[bot!.primary_model]} / ±${risk.products[product].max_position} ${base}` : '—'}</span></span>
         <span title={bot ? 'pnl frame: primary model fills' : BOT_OFF}><span className="k">Fills</span><span className="num">{pnl ? pnl.models[bot!.primary_model]?.fills ?? '—' : '—'}</span></span>
         <span title="Every WARN, HALT and ERROR entry since the stream opened (the log keeps the latest 500)"><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
         <span className="spacer" />
         {bot && !bot.fee_table.verified && <span className="mini alertc" title={`Fee table: ${bot.fee_table.source ?? 'unknown source'}, retrieved ${bot.fee_table.retrieved ?? '—'}`}>fees unverified</span>}
-        <span className="muted mini">{bot ? PAPER.strip(product) : live ? 'Live market only · bot off' : 'Recorded market only · bot off'}</span>
+        <span className="muted mini paper-note">{bot ? PAPER.strip(product) : live ? 'Live market only · bot off' : 'Recorded market only · bot off'}</span>
         {kill?.engaged ? (
           <>
             <span className="mini neg" role="status">KILLED{kill.by ? ` by ${kill.by === 'max_loss' ? 'max loss' : 'user'}` : ''}{kill.since_us ? ` · ${utc(kill.since_us / 1000)}` : ''}</span>
@@ -193,9 +201,9 @@ export function Terminal() {
               <div className="lrow lhead"><div>Bid</div><div style={{ justifyContent: 'center' }}>Price</div><div style={{ justifyContent: 'flex-start' }}>Ask</div></div>
               <Ladder book={book} agg={agg} seeking={m!.seekingTo != null} quotes={quotes} />
               <div className={'ladfoot num' + (bot ? ' four' : '')} title="best_bid, best_ask and mid fields of the latest book frame; ours from the quotes frame">
-                <div>{book?.valid && book.mid != null ? <>bid {group(book.best_bid!)} · ask {group(book.best_ask!)}</> : '—'}</div>
+                <div>{book?.valid && book.mid != null ? <>bid {group(padTo(book.best_bid!, dp.price))} · ask {group(padTo(book.best_ask!, dp.price))}</> : '—'}</div>
                 <div>{book?.valid && book.mid != null ? <>mid {group(book.mid)}</> : ''} <span className="muted">· book top {hello!.book_depth} · {hello!.conflation_ms} ms</span></div>
-                {bot && (['bid', 'ask'] as const).map((sd) => { const q = quotes?.[sd]; return <div key={sd} className="oursc" title="Our order, quotes frame: remaining @ price, state when not live, q = visible size ahead (min–max across the 3 fill models)">{sd} {q ? `${q.remaining}@${group(q.price)}${q.state === 'live' ? '' : ` ${q.state}`} q ${queueText(q)}` : '—'}</div>; })}
+                {bot && (['bid', 'ask'] as const).map((sd) => { const q = quotes?.[sd]; return <div key={sd} className="oursc" title="Our order, quotes frame: remaining @ price, state when not live, q = visible size ahead (min–max across the 3 fill models)">{sd} {q ? `${q.remaining}@${group(padTo(q.price, dp.price))}${q.state === 'live' ? '' : ` ${q.state}`} q ${queueText(q)}` : '—'}</div>; })}
               </div>
 <div className="ticket" aria-label="Paper order ticket">
                 <div className="lbl">{PAPER.ticketTitle}</div>
@@ -238,7 +246,7 @@ export function Terminal() {
           {tp && (
             <section className="tl-row" aria-label="Replay timeline">
               <div className="tl-ctl"><PlayButton {...tp} /><SpeedSelect {...tp} /><Readout {...tp} /></div>
-              <Timeline series={m!.series} trades={m!.trades} gaps={m!.gaps} pos={tp.pos} total={total} onSeek={tp.onSeek} />
+              <Timeline series={m!.series} trades={m!.trades} gaps={m!.gaps} pos={tp.pos} total={total} onSeek={tp.onSeek} startUs={ses?.started_us ?? null} endUs={ses?.ended_us ?? null} />
             </section>
           )}
 
@@ -246,8 +254,8 @@ export function Terminal() {
 <section aria-label="Our fills">
               <div className="pane-h"><span className="lbl">Our fills</span>
                 {bot && <select aria-label="Fill model" value={fModel} onChange={(e) => setFillsModel(e.target.value as Model)}>{bot.models.map((x) => <option key={x} value={x}>{x}{x === bot.primary_model ? ' (primary)' : ''}</option>)}</select>}
-                <span className="mini">fill + markout frames · fee {tier}</span></div>
-              <div className="tbody">{bot ? <FillsTable rev={bs!.rev} bot={bot} st={bs!} model={fModel} tier={tier} /> : <div className="empty">{BOT_OFF}</div>}</div>
+                <span className="mini">fill + markout frames · fee {tier} USD · markouts bps, + = good for us</span></div>
+              <div className="tbody">{bot ? <FillsTable rev={bs!.rev} bot={bot} st={bs!} model={fModel} tier={tier} dp={dp} /> : <div className="empty">{BOT_OFF}</div>}</div>
             </section>
             <section aria-label="Time and sales">
               <div className="pane-h"><span className="lbl">Time &amp; sales</span><span className="mini">{products[0]} · trades frames · exch time</span></div>
@@ -255,7 +263,7 @@ export function Terminal() {
                 <table className="t">
                   <thead><tr><th>Time</th><th className="l" title="Aggressor (taker) side, converted by mmlab from Coinbase's maker-side field. Colour = the book side it traded against: a buy lifts the ask, a sell hits the bid.">Aggressor</th><th>Price</th><th>Size</th></tr></thead>
                   <tbody>
-                    {m!.trades.slice(-50).reverse().map((t) => <TradeRow key={`${t.pos}-${t.id}`} t={t} />)}
+                    {m!.trades.slice(-50).reverse().map((t) => <TradeRow key={`${t.pos}-${t.id}`} t={t} pd={dp.price} sd={dp.size} />)}
                   </tbody>
                 </table>
                 {!m!.trades.length && <div className="empty">No trades yet at this point in the recording.</div>}
@@ -329,10 +337,10 @@ function StatusPanel({ list, client, live, onRetry }: { list: ReturnType<typeof 
 }
 
 /** Trades and log entries never change once received, so each row renders once. */
-const TradeRow = memo(function TradeRow({ t }: { t: Trade }) {
+const TradeRow = memo(function TradeRow({ t, pd, sd }: { t: Trade; pd: number; sd: number }) {
   return (
     <tr>
-      <td>{t.ts_exch_us != null ? utc(t.ts_exch_us / 1000) : '—'}</td><td className={'l ' + (t.aggressor === 'buy' ? 'askc' : 'bidc')}>{t.aggressor === 'buy' ? 'Buy' : 'Sell'}</td><td>{group(t.price)}</td><td>{t.size}</td>
+      <td>{t.ts_exch_us != null ? utc(t.ts_exch_us / 1000) : '—'}</td><td className={'l ' + (t.aggressor === 'buy' ? 'askc' : 'bidc')}>{t.aggressor === 'buy' ? 'Buy' : 'Sell'}</td><td>{group(padTo(t.price, pd))}</td><td>{padTo(t.size, sd)}</td>
     </tr>
   );
 });

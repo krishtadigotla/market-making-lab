@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { QuotesFrame } from '../lib/bot';
 import { LADDER_LABEL, ladderRows, queueText } from '../lib/ladder';
 import { bookState, type BookFrame } from '../lib/stream';
@@ -24,7 +24,7 @@ export function Ladder({ book, agg, seeking, quotes }: { book: BookFrame | null;
 
   const state = bookState(book, seeking);
   const show = book && book.valid && (book.bids.length || book.asks.length);
-  const lr = show ? ladderRows(book, agg, n, center.current, quotes) : { rows: [], center: null, aggOk: true };
+  const lr = show ? ladderRows(book, agg, n, center.current, quotes) : { rows: [], center: null, aggOk: true, gap: null };
   center.current = lr.center;
   // With rows on screen the state shows in the pane header, so the rows never shift; with none, here.
   const label = !lr.aggOk ? `$${agg} is finer than this product's price tick` : lr.rows.length ? '' : LADDER_LABEL[state];
@@ -46,8 +46,8 @@ export function Ladder({ book, agg, seeking, quotes }: { book: BookFrame | null;
   return (
     <div className="ladder" ref={el} role="grid" aria-label="Price ladder from the recorded book: bid size, price, ask size" aria-rowcount={lr.rows.length}>
       {label && <div className="empty" role="status">{label}</div>}
-      {lr.rows.map((r) => (
-        <div key={r.key} role="row" className={'lrow' + (r.topBid ? ' bb' : '') + (r.topAsk ? ' ba' : '')}>
+      {lr.rows.map((r, i) => (<Fragment key={r.key}>
+        <div role="row" className={'lrow' + (r.topBid ? ' bb' : '') + (r.topAsk ? ' ba' : '')}>
           <div role="gridcell" className={'bs' + (r.bidOut ? ' out' : '') + (r.ourBid ? ' ours' : '')} data-k={'b' + r.key} data-q={r.bid ?? ''} data-side="b" title={r.ourBid ? ourTitle('bid', r.ourBid) : r.bidOut ? OUT : r.bidEdge ? EDGE : undefined}>
             {r.bid != null && <b className="bar" style={{ width: `${(r.cumB / maxCum) * 100}%` }} />}
             <span>{r.bidOut ? '·' : r.bid ?? ''}{r.bidEdge ? '+' : ''}</span>
@@ -58,7 +58,8 @@ export function Ladder({ book, agg, seeking, quotes }: { book: BookFrame | null;
             <span>{r.askOut ? '·' : r.ask ?? ''}{r.askEdge ? '+' : ''}</span>
           </div>
         </div>
-      ))}
+        {lr.gap && i === lr.gap.after && <div role="row" className="lgap" title={`Spread ${lr.gap.spread}: too wide for the ladder, so the ${lr.gap.empty} price buckets between the touches (no size) are folded into this row`}>{lr.gap.ours.length ? `${lr.gap.empty} empty` : `spread ${lr.gap.spread} · ${lr.gap.empty} empty prices`}{lr.gap.ours.map((o) => <span key={o.side} className="oursc"> · our {o.side} {o.price}</span>)}</div>}
+      </Fragment>))}
     </div>
   );
 }
