@@ -89,4 +89,32 @@ def test_mid_session_seek_on_the_2_hour_eth_session_takes_at_most_3_s(tmp_path):
         _seek(ws, 61_460)  # first visit to the middle: re-runs from the start and saves states
         back, forward = _seek(ws, 52_000), _seek(ws, 70_000)
     print(f"\nseek back {back:.2f} s, forward {forward:.2f} s")
+    # gstack-timing-ok: the 3 s bound is the owner's seek-latency requirement (2026-12-12), measured 1.6/2.1 s
     assert back <= 3.0 and forward <= 3.0, (back, forward)
+
+
+def test_a_nearby_seek_over_the_socket_restarts_from_a_saved_state_not_the_start(tmp_path, monkeypatch, small_spacing):
+    # Runs in CI (committed fixture), unlike the 2-hour timing test above: a seek must not re-run the bot from
+    # the session start once the viewer has been nearby. The re-run's first record is read off replay_events.
+    # Value: protects=seeks reuse the viewer's saved bot states over the real socket path;
+    # fails_when=ReplaySession stops passing its BotSnapshots to rebuild_bot or best() never matches;
+    # why_new=the other tests call rebuild_bot directly and the socket timing test needs a git-ignored session;
+    # seam=none; no_claim=wall-clock speed (counts records re-run, not seconds)
+    starts = []
+    real = server.replay_events
+
+    def spy(path, start=0):
+        if start:
+            starts.append(start)
+        return real(path, start)
+
+    monkeypatch.setattr(server, "replay_events", spy)
+    (tmp_path / ETH5.name).symlink_to(ETH5)
+    a, b = positions(8)[5], positions(8)[4]
+    with TestClient(create_app(tmp_path)).websocket_connect(f"/api/stream?session={ETH5.name}&speed=1") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "control", "action": "pause"})
+        _seek(ws, a)  # first visit: re-runs from the start, saving states on the way
+        starts.clear()
+        _seek(ws, b)  # nearby, backwards: must start from a state saved below b
+    assert starts and 0 < min(starts) <= b

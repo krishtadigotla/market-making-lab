@@ -141,3 +141,50 @@ def test_live_over_the_websocket(tmp_path):
         assert codes == ["MM-API-003", "MM-API-005"]
         f = next(f for f in iter(ws.receive_json, None) if f["type"] == "fill")
         assert f["product"] == "ETH-USD"
+
+
+class SlowSocket:
+    """A live viewer whose socket stops accepting frames until ``unblock`` is set; it never sends controls."""
+
+    def __init__(self):
+        self.unblock, self.sent, self.closed = asyncio.Event(), [], False
+
+    async def send_json(self, f):
+        await self.unblock.wait()
+        self.sent.append(f)
+
+    async def receive_text(self):
+        await asyncio.Event().wait()
+
+    async def close(self):
+        self.closed = True
+
+
+def test_a_live_viewer_that_falls_behind_is_dropped_with_mm_api_006_and_the_others_keep_streaming(tmp_path, monkeypatch):
+    # Value: protects=one stuck tab cannot stall the shared live hub, and it is told why it was dropped;
+    # fails_when=QueueFull escapes the broadcast, the slow client is kept, or its socket never gets MM-API-006;
+    # why_new=only the web model's handling of the error frame was tested; seam=none (test-side constant);
+    # no_claim=real socket backpressure (stub socket, real hub and live_stream code)
+    import mmlab.api.live as live
+    from mmlab.api.server import live_stream
+
+    monkeypatch.setattr(live, "CLIENT_QUEUE_MAX", 50)
+
+    async def go():
+        hub = LiveHub(["ETH-USD"], tmp_path, lambda products: None)
+        slow = SlowSocket()
+        task = asyncio.create_task(live_stream(slow, hub, bot=False))
+        await asyncio.sleep(0.05)
+        fast = hub.join()
+        frames = [hub.status_frame() for _ in range(60)]
+        for i in range(0, 60, 10):
+            hub._broadcast(frames[i:i + 10])
+            while not fast.empty():
+                fast.get_nowait()  # the fast viewer keeps up
+        assert fast in hub.clients and len(hub.clients) == 1  # only the slow one was dropped
+        slow.unblock.set()
+        await asyncio.wait_for(task, 5)
+        errors = [f for f in slow.sent if f["type"] == "error"]
+        assert [e["code"] for e in errors] == ["MM-API-006"] and slow.closed
+
+    asyncio.run(go())

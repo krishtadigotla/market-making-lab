@@ -180,7 +180,15 @@ export class StreamModel {
    * everything received at or after it is dropped (it will stream again), and a forward jump
    * leaves a hole in the chart instead of a line across data that was never shown.
    */
+  /** A seek target within the recording: seek(records) already leaves the state at the last record. */
+  clampSeek(target: number): number {
+    const t = Math.max(0, Math.round(target));
+    const n = this.hello?.mode === 'replay' ? this.hello.session.records : null;
+    return n != null ? Math.min(t, n) : t;
+  }
+
   seek(target: number): void {
+    target = this.clampSeek(target);
     const keep = <T extends { pos: number }>(a: T[]) => a.filter((x) => x.pos < target);
     const forward = target > this.pos + 1;
     // A forward jump skips everything between here and the target, and the server restates only the current
@@ -235,7 +243,7 @@ export class StreamClient {
   /** v1.1: clear the kill; quoting restarts at the back of the queue. The server requires confirm: true. */
   resume() { this.send({ action: 'resume', confirm: true }); }
   seek(target: number) {
-    const t = Math.max(0, Math.round(target));
+    const t = this.model.clampSeek(target);
     if (this.model.seekingTo != null) { this.pendingSeek = t; return; }
     this.sendSeek(t);
   }

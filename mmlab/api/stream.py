@@ -106,9 +106,14 @@ class FrameBuilder:
         return out
 
     def book_frame(self, product: str) -> dict:
+        """The product's book, sent now: a pending conflated update is no longer due."""
+        self._dirty[product] = False
+        return self.book_snapshot(product)
+
+    def book_snapshot(self, product: str) -> dict:
+        """The product's book without marking it sent (for a viewer joining mid-stream)."""
         b = self.book(product)
         sc = scale_for(product)
-        self._dirty[product] = False
         bids, asks = b.top(self.depth) if b.valid else ([], [])
         bb, ba = (b.best_bid(), b.best_ask()) if b.valid else (None, None)
         both = bb is not None and ba is not None
@@ -438,12 +443,26 @@ class BotFrames:
         from fractions import Fraction
         return Fraction(units, 10 ** st.scale.size_decimals)
 
+    def snapshot(self) -> list[dict]:
+        """The bot's current state for a viewer joining mid-stream (live). Read-only: it leaves the frame state
+        (quotes-changed flag, alert cursor, markout CI cache) alone, so the viewers already watching receive
+        exactly what they would have without the newcomer (live = replay of its own recording)."""
+        out = []
+        for p in self.desk.products:
+            out += [self._quotes_body(p), self.pnl_frame(p), self.markouts_frame(p, store_ci=False), self.desk_frame(p)]
+        out.append(self.risk_frame())
+        return out
+
     def _quotes_frame(self, product: str) -> dict | None:
-        st = self.desk.products[product]
-        eng = st.engine
+        eng = self.desk.products[product].engine
         if not eng.changed:
             return None
         eng.changed = False
+        return self._quotes_body(product)
+
+    def _quotes_body(self, product: str) -> dict:
+        st = self.desk.products[product]
+        eng = st.engine
         sc = st.scale
         side_out = {}
         for side, key in (("buy", "bid"), ("sell", "ask")):
@@ -544,7 +563,7 @@ class BotFrames:
                 "mark_mid": from_fixed(g.M[K] * 5, st.scale.price_decimals + 1) if K is not None else None,
                 "models": out_models, "band": band, "adverse_pending": young}
 
-    def markouts_frame(self, product: str, force_ci: bool = False) -> dict:
+    def markouts_frame(self, product: str, force_ci: bool = False, store_ci: bool = True) -> dict:
         P = self.P
         st = self.desk.products[product]
         cuts = P.terciles(st.trade_sizes) if st.trade_sizes else (0, 0)
@@ -565,7 +584,7 @@ class BotFrames:
                 else:
                     ci[str(h)] = (cached or {}).get(b, {}).get(str(h))
             buckets[b] = {"n": n, "mean_bps": mean, "ci95_bps": ci}
-        if refresh:
+        if refresh and store_ci:
             self._ci_cache[product] = (self.desk.now_ns, {b: v["ci95_bps"] for b, v in buckets.items()})
         return {"v": STREAM_VERSION, "type": "markouts", "product": product, "release_pos": self.desk.pos,
                 "model": "probabilistic", "grouping": "aggressor_size", "buckets": buckets}

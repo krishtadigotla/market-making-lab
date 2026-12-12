@@ -140,11 +140,9 @@ class LiveHub:
         """Subscribe a client: hello, then the current state, then every frame from now on."""
         q: asyncio.Queue = asyncio.Queue(maxsize=CLIENT_QUEUE_MAX)
         snapshot = [self.hello(), self.status_frame()]
-        snapshot += [self.fb.book_frame(p) for p in self.fb.books]
+        snapshot += [self.fb.book_snapshot(p) for p in self.fb.books]  # read-only, like the bot's below
         if self.bf is not None:
-            snapshot += self.bf.after_control()
-            for p in self.bf.desk.products:
-                snapshot += [self.bf.pnl_frame(p), self.bf.markouts_frame(p), self.bf.desk_frame(p)]
+            snapshot += self.bf.snapshot()  # read-only: the viewers already here must not lose a frame
         for f in snapshot:
             q.put_nowait(f)
         self.clients.add(q)

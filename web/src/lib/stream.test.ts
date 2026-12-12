@@ -110,6 +110,21 @@ describe('StreamModel', () => {
     expect(m.book?.release_pos).toBe(4998);
   });
 
+  it('stepping past the end of a recording still gets its answer (regression: the target grew without bound)', () => {
+    // Found by /gstack-ship review 2026-12-12: each → at the end sent seek(pos + 2) with pos = target − 1, so the
+    // target climbed past the last record until the forward-seek filter dropped every answer ("Seeking…" forever).
+    const m = new StreamModel();
+    m.apply({ v: 1, type: 'hello', mode: 'replay', products: ['BTC-USD'], speed: 1, book_depth: 25, conflation_ms: 50,
+      session: { id: 's', products: ['BTC-USD'], status: 'complete', started_us: T0, ended_us: T0 + 1, duration_s: 1, records: 100, gaps: 0 } });
+    m.apply(book(99, [['100.00', '1']], [['100.10', '1']]));
+    for (let i = 0; i < 80; i++) {
+      m.seek(m.pos + 2); // what the → key sends
+      m.apply(book(99, [['100.00', '1']], [['100.10', '1']])); // the server answers at the last record
+      m.apply(status(99, 'ended' as 'replay'));
+      expect(m.seekingTo).toBeNull();
+    }
+  });
+
   it('a forward seek leaves a hole in the chart rather than a line across unseen data', () => {
     const m = new StreamModel();
     m.apply(book(1, [['100.00', '1']], [['100.10', '1']]));

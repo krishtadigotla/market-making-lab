@@ -417,6 +417,7 @@ class ReplaySession:
         self.playing = True
         self.controls: asyncio.Queue = asyncio.Queue()
         self._control_arrived = asyncio.Event()
+        self.closed = False  # set by the reader when the client goes away
         self.out = Coalescer(ws.send_json)
 
     def _status(self, fb: FrameBuilder) -> dict:
@@ -426,7 +427,14 @@ class ReplaySession:
 
     async def _read_controls(self) -> None:
         while True:
-            text = await self.ws.receive_text()
+            try:
+                text = await self.ws.receive_text()
+            except WebSocketDisconnect:
+                # A paused or finished player waits on controls and sends nothing, so it would never notice the
+                # client is gone and would hold its slot forever: wake it so it ends the session.
+                self.closed = True
+                self._control_arrived.set()
+                return
             try:
                 msg = json.loads(text)
             except json.JSONDecodeError:
@@ -436,15 +444,21 @@ class ReplaySession:
             self._control_arrived.set()
 
     async def _wait(self, timeout: float | None) -> bool:
-        """Sleep up to ``timeout`` s (None = until a control); True as soon as a control arrives."""
+        """Sleep up to ``timeout`` s (None = until a control); True as soon as a control arrives.
+
+        Raises WebSocketDisconnect once the client has gone."""
+        if self.closed:
+            raise WebSocketDisconnect(1001)
         if not self.controls.empty():
             return True
         self._control_arrived.clear()
         try:
             await asyncio.wait_for(self._control_arrived.wait(), timeout)
-            return True
         except asyncio.TimeoutError:
             return False
+        if self.closed:
+            raise WebSocketDisconnect(1001)
+        return True
 
     @staticmethod
     def _fast_forward(path: Path, target: int):
@@ -548,8 +562,7 @@ class ReplaySession:
                 fb.feed = "ended"
                 await self.ws.send_json(self._status(fb))
                 # stay open for seek/play controls after the end
-                while self.controls.empty():
-                    await asyncio.sleep(0.1)
+                await self._wait(None)
                 it = iter(())
                 continue
 
