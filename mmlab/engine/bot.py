@@ -192,7 +192,7 @@ class ProductState:
 class Desk:
     """Every product the bot quotes, one shared kill switch."""
 
-    def __init__(self, params: dict, fee_table: dict):
+    def __init__(self, params: dict, fee_table: dict, match_tolerance_ns: int | None = None):
         self.fee_table = fee_table
         self.rates = fee_rates(fee_table)
         self.products: dict[str, ProductState] = {}
@@ -201,7 +201,8 @@ class Desk:
                 raise BotConfigError(f"MM-BOT-001: risk_tier {p.risk_tier!r} not in fee table {sorted(self.rates)}")
             self.products[product] = ProductState(
                 product, scale_for(product), p,
-                ExecutionEngine(product, p.order_latency_ns, p.cancel_latency_ns),
+                ExecutionEngine(product, p.order_latency_ns, p.cancel_latency_ns,
+                                **({"match_tolerance_ns": match_tolerance_ns} if match_tolerance_ns is not None else {})),
                 {m: Ledger(self.rates) for m in MODELS})
         self.kill = {"engaged": False, "reason": None, "since_ns": None, "by": None}
         self.fills: list[Fill] = []
@@ -366,12 +367,13 @@ class RunResult:
 
 
 def run_session(session: str | Path, overrides: dict | None = None, controls: list | None = None,
-                fee_table_path: Path | None = None, max_pos: int | None = None) -> RunResult:
+                fee_table_path: Path | None = None, max_pos: int | None = None,
+                match_tolerance_ns: int | None = None) -> RunResult:
     """Run the bot over a recorded session. ``controls``: [(release_pos, {"action": ...}), ...]."""
     session = Path(session)
     meta = read_meta(session)
     params = {p: load_params(p, overrides) for p in meta["products"]}
-    desk = Desk(params, load_fee_table(session, fee_table_path))
+    desk = Desk(params, load_fee_table(session, fee_table_path), match_tolerance_ns)
     pending = sorted(controls or [], key=lambda c: c[0])
     n = 0
     for ev in replay_events(session):

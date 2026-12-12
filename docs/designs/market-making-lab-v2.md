@@ -406,6 +406,43 @@ Public trades carry no counterparty identity, so live fills are grouped by obser
 - **Runtime:** calibration runs offline (not in CI) with a budget of 30 minutes on a laptop; CI runs a 2-minute smoke version on one seed.
 - **Failure output:** if the gate fails, the README calibration section says so with the measured rate, every band in the UI carries a "calibration: failing" badge, and claims of "bracketed fills" are removed. The result is published pass or fail, in the README and a static results table.
 
+### Fill-model calibration on real recordings (backend lane, 2026-12-12; supersedes the synthetic-tape plan below for v2)
+**Approach.**
+- The owner's rule is "no made-up data", and the open-loop synthetic tape generator above would be made-up data. So calibration uses only real recordings. `python3 -m mmlab calibrate <session>` (`mmlab/study/calibration.py`, tests in `tests/test_calibration.py`).
+- **What can and cannot be known.**
+  - Coinbase level 2 has no order IDs, so no recording reveals a real order's queue position, and no real order is ever placed (paper only).
+  - What the data does fix is how far each assumption can go. A cancel can be behind us only while there is visible size behind us, and ahead of us only while there is size ahead.
+  - The pessimistic and optimistic models are exactly those two extremes. So **under price-time priority, a real order's queue ahead and remaining size lie between optimistic and pessimistic at every moment.** This is checked after every event on both fixtures.
+  - **PnL is not bracketed** (same orders, different fill timing). R2-3 stands.
+
+**Measured on `20261211T202401Z-btc-usd`** (2.6 h, primary latency 100 ms):
+- **Cancel volume at our levels.** Unmatched size drops total 1,566 BTC over 23,637 drop events at levels where the bot rested.
+  - 59.8% is *forced* ahead (even the pessimistic model must put it ahead).
+  - 62.9% is put ahead by the probabilistic model.
+  - 65.8% at most can be ahead (optimistic).
+  - **Only 5.9% of cancel volume is genuinely ambiguous.** The forced share is high because the bot re-quotes often and so usually sits at the back with little size behind it.
+  - That ambiguous slice is concentrated at the front of the queue, where fills happen. So it still moves fill counts by ±30%: 5,696 pessimistic, 6,846 primary, 9,328 optimistic.
+- **Matching tolerance.**
+
+  | Window | Late-matched volume | Fills (pess · prim · opt) | Breakeven bps (pess · prim · opt) |
+  |---|---|---|---|
+  | 5 ms | 2.0 BTC | 6,100 · 7,284 · 9,857 | −0.08 · −0.75 · −1.12 |
+  | 25 ms | 40.3 BTC | 5,922 · 7,127 · 9,677 | −0.25 · −0.76 · −1.13 |
+  | **100 ms** | **86.5 BTC** | 5,696 · 6,846 · 9,328 | −0.29 · **−0.77** · −1.03 |
+  | 250 ms | 89.3 BTC | 5,777 · 6,865 · 9,286 | −0.20 · −0.76 · −1.04 |
+
+  - Late matches saturate by 100 ms, consistent with the measured trade-to-book lag (p90 81 ms).
+  - Below it, trade-caused drops are also counted as cancels, so the trade is counted twice, which inflates fills in every model.
+  - **The 100 ms tolerance stands.**
+- Fixtures: 2.5% ambiguous on ETH (5 min) and 4.4% on BTC (2 min). ETH 2 h is pending.
+
+**What is credible (BTC).**
+1. **The sign is robust.** BTC needs a rebate in every model at every tolerance.
+2. **The credible breakeven range is about −1.1 to −0.2 bps,** with the primary at −0.77, stable at −0.75 to −0.77 for any window ≥ 25 ms. The pessimistic end is the least stable (−0.08 to −0.29), because it fills least.
+3. **Fill counts are bracketed. PnL and breakeven are not:** they are reported per model and never averaged.
+
+UI badge (state spec "Calibration inconclusive / failing"): the band is labelled **"calibrated on real tape: queue bracket, not PnL bracket"** rather than pass/fail. There is no synthetic truth to pass or fail against.
+
 ### Feed gap policy
 - On a sequence gap or reconnect: all paper orders (primary and shadows) are pulled immediately, quoting halts, and the event log shows "feed gap HH:MM:SS — quoting halted".
 - Exception, stated: the gap pull is instant (no cancel latency) because the book is unknown during a gap; gaps are rare and short and the window is excluded from analysis, so this optimistic exception is labelled in the event log.

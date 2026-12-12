@@ -170,6 +170,20 @@ def _cmd_lab(args) -> int:
     return EXIT_OK
 
 
+def _cmd_calibrate(args) -> int:
+    from .engine.bot import BotConfigError
+    from .feed.session import SessionFormatError
+    from .study.calibration import calibrate
+
+    try:
+        out = calibrate(args.session)
+    except (SessionFormatError, BotConfigError, ValueError) as e:
+        print(f"{e}", file=sys.stderr)
+        return EXIT_FAIL
+    print(json.dumps(out, indent=None if args.json else 2))
+    return EXIT_OK
+
+
 def _cmd_index(args) -> int:
     from .api.checkpoints import build
     from .feed.session import SessionFormatError
@@ -221,6 +235,11 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--fee-table", type=Path)
     lb.add_argument("--json", action="store_true")
     lb.set_defaults(func=_cmd_lab)
+
+    ca = sub.add_parser("calibrate", help="fill-model calibration on a real session: forced/ambiguous cancel volume, matching-tolerance sweep")
+    ca.add_argument("session")
+    ca.add_argument("--json", action="store_true")
+    ca.set_defaults(func=_cmd_calibrate)
 
     ix = sub.add_parser("index", help="build seek checkpoints for a finished session (serve also does this on first open)")
     ix.add_argument("session", help="session directory")

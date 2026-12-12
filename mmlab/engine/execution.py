@@ -109,6 +109,9 @@ class ExecutionEngine:
         self._credits: dict[tuple[str, int], deque] = {}  # (book side, price) -> [ts, size]
         self._debits: dict[tuple[str, int], deque] = {}
         self.changed = False  # our orders or their queue positions changed since last checked
+        # calibration counters (study/calibration.py), size units, summed over our resting orders
+        self.stats = {"drops_at_ours": 0, "unmatched": 0, "matched": 0, "late_matched": 0,
+                      **{f"ahead_{m}": 0 for m in MODELS}}
 
     # ---- clock -------------------------------------------------------------------------
     def advance(self, ts_ns: int | None, pos: int | None = None) -> None:
@@ -226,6 +229,11 @@ class ExecutionEngine:
         ours = self._ours_at(side, price)
         if not ours:
             return
+        for o in ours:
+            if o.active[PRIMARY]:
+                self.stats["drops_at_ours"] += 1
+                self.stats["unmatched"] += unmatched
+                self.stats["matched"] += matched
         level_before = old - matched  # the trade part was already applied to queue ahead
         reductions = {}
         for o in ours:
@@ -240,6 +248,8 @@ class ExecutionEngine:
                 else:
                     cut = 0
                 cut = max(cut, qa - new)  # every model: queue ahead never exceeds the visible size
+                if o.active[PRIMARY] and all(o.active[x] for x in MODELS):
+                    self.stats[f"ahead_{m}"] += min(cut, unmatched)
                 if cut > 0:
                     o.queue_ahead[m] = qa - cut
                     reductions[(o.order_id, m)] = cut
@@ -266,6 +276,7 @@ class ExecutionEngine:
                 q.popleft()
                 continue
             take = min(d.size, t.size - late)
+            self.stats["late_matched"] += take
             for key, cut in d.reductions.items():
                 oid, m = key
                 # the cut that stays is rounded up, so the models keep their order
