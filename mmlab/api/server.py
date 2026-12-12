@@ -437,7 +437,7 @@ class ReplaySession:
                     for product in fb.books:
                         await self.ws.send_json(fb.book_frame(product))
                     if self.bf is not None:
-                        for f in self.bf.after_control():
+                        for f in self.bf.after_seek():
                             await self.ws.send_json(f)
                     anchor_wall = None
                 elif action in ("kill", "resume"):

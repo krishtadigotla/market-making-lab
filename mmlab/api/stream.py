@@ -370,6 +370,20 @@ class BotFrames:
         out.append(self.risk_frame())
         return out
 
+    def after_seek(self) -> list[dict]:
+        """Frames for a bot rebuilt at a seek target: every panel restated at the target, so a
+        paused screen never keeps showing the position it seeked away from."""
+        out = []
+        for p, st in self.desk.products.items():
+            st.engine.changed = True  # the quiet rebuild cleared it; the client's quotes are stale
+            q = self._quotes_frame(p)
+            if q is not None:
+                out.append(q)
+            out += [self.pnl_frame(p), self.markouts_frame(p), self.desk_frame(p)]
+        self._alert_seen = len(self.desk.alerts)
+        out.append(self.risk_frame())
+        return out
+
     def flush(self) -> list[dict]:
         """End of the stream: every bucket is final; the last pnl frame equals the offline report."""
         out = []
