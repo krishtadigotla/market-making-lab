@@ -27,7 +27,7 @@ jobs:
       - name: Install
         run: pip install -r requirements.txt
       - name: pytest
-        run: python -m pytest -q tests mmlab/ops
+        run: python -m pytest -q
 
   web:
     name: Web type check, tests and build
