@@ -156,6 +156,19 @@ Reserved for the bot (shape decided when the execution sim lands; not emitted ye
   - Run the PnL study on ETH-USD or SOL-USD (wider spread relative to tick), with BTC kept as the contrast.
   - Re-run the spike once the three queue models exist.
 
+**ETH-USD / SOL-USD first look** (5-minute recordings `20261212T005115Z-eth-usd` and `-sol-usd`, recorded at the same time; 0 gaps; same pessimistic spike):
+
+| Product | Median spread, bps (p90) | Trades in 5 min | Trade-through share | 5 s markout @ 50 ms, bps [95% CI] | @ 1000 ms |
+|---|---|---|---|---|---|
+| BTC-USD (2 h) | 0.002 (0.002): 1 tick | 93,852 in 2.6 h | 0.26 | −0.92 [−1.02, −0.83], 3,165 fills | −0.91 [−1.00, −0.83] |
+| ETH-USD | 0.90 (1.31) | 240 | 0.13 | −0.27 [−0.59, +0.13], 20 fills | −0.39 [−0.57, −0.09], 27 fills |
+| SOL-USD | 1.74 (3.48) | 294 | 0.04 | 0.00 [−0.87, +1.74], 4 fills | −0.95 [−1.89, +0.54], 11 fills |
+
+- BTC trades at a one-tick spread, so a quote at the touch earns ≈ 0.001 bps of half-spread against ≈ 0.9 bps of adverse selection. ETH and SOL quote ~450–900× wider in bps, so there is spread to earn.
+- **Not enough to decide anything:** 4–27 fills and CIs that cross zero. What it does show is that ETH/SOL are not ruled out the way BTC is.
+- Decimals for ETH-USD and SOL-USD confirmed at 2/8 (`config/products.toml` now `verified = true`).
+- **To decide the headline product:** a ≥ 2-hour ETH-USD recording (and SOL-USD if one connection per symbol is cheap), then this spike plus the queue-model PnL.
+
 ### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
 Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.
 - **What it offers:** L2 queue models (Market-By-Price only). `RiskAverseQueueModel` advances queue position only on trades at the price, so cancels come from the tail. The `Prob` family (power / log) advances on size decreases by a probability function with f(0)=0 and f(1)=1. Latency is set per asset, for example as a multiple of feed latency.
