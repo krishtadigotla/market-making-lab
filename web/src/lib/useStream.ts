@@ -20,7 +20,7 @@ export function useSessionList(): [ListState, () => void] {
   return [s, load];
 }
 
-/** One stream per selected session; repaints at most ~15 Hz however fast frames arrive. */
+/** One stream per selected session; repaints at most 10 Hz however fast frames arrive. */
 export function useStream(sessionId: string | null): { client: StreamClient | null; version: number } {
   const [client, setClient] = useState<StreamClient | null>(null);
   const [version, setVersion] = useState(0);
@@ -29,7 +29,12 @@ export function useStream(sessionId: string | null): { client: StreamClient | nu
     if (!sessionId) { setClient(null); return; }
     const c = new StreamClient(sessionId, 1, () => { dirty.current = true; });
     setClient(c);
-    const iv = setInterval(() => { if (dirty.current) { dirty.current = false; setVersion((v) => v + 1); } }, 66);
+    let lastBump = 0;
+    const iv = setInterval(() => {
+      const now = Date.now();
+      // While a seek runs the server sends nothing; still repaint twice a second so the elapsed time moves.
+      if (dirty.current || (c.model.seekingTo != null && now - lastBump > 500)) { dirty.current = false; lastBump = now; setVersion((v) => v + 1); }
+    }, 100);
     return () => { clearInterval(iv); c.close(); };
   }, [sessionId]);
   return { client, version };

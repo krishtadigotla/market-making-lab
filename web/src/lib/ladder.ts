@@ -5,6 +5,13 @@ import type { BookFrame, Level } from './stream';
 
 export const AGGS = ['0.01', '0.10', '1', '10'];
 
+/** What the ladder says for each book state (stream.bookState). */
+export const LADDER_LABEL = {
+  none: 'No book yet', seeking: 'Seeking…', invalid: 'Book invalid — waiting for the next snapshot',
+  empty: 'Book is empty: no bids or asks', 'no-asks': 'One-sided book: no asks', 'no-bids': 'One-sided book: no bids', 'two-sided': '',
+} as const;
+
+
 export type LadderRow = {
   key: string;           // bucket price in units, as a string (stable React key)
   price: string;         // display price, grouped

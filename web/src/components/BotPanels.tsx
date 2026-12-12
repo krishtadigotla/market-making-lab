@@ -1,6 +1,7 @@
 // Bot panels from stream format v1.1 frames. Every figure is the server's decimal string or
 // rounded number, shown as sent; the only UI computation is the exact PnL identity check.
-import { pnlIdentity, sign, type BotHello, type BotState, type FillFrame, type Model, type ModelPnl } from '../lib/bot';
+import { memo } from 'react';
+import { pnlIdentity, sign, type BotHello, type BotState, type FillFrame, type MarkoutFrame, type Model, type ModelPnl } from '../lib/bot';
 import { group } from '../lib/decimal';
 import { utc } from '../lib/format';
 
@@ -22,7 +23,8 @@ export function TierSelect({ bot, tier, onTier }: { bot: BotHello; tier: string;
   );
 }
 
-export function PnlPanel({ bot, st, product, tier }: { bot: BotHello; st: BotState; product: string; tier: string }) {
+/** Re-renders only when `rev` (the frames it shows) changes: `st` is one mutable object. */
+export const PnlPanel = memo(function PnlPanel({ bot, st, product, tier }: { rev: unknown;  bot: BotHello; st: BotState; product: string; tier: string }) {
   const p = st.pnl[product];
   if (!p) return <div className="empty-label">Waiting for the first pnl frame (sent at least once per second of exchange time).</div>;
   const band = p.band[tier];
@@ -59,9 +61,10 @@ export function PnlPanel({ bot, st, product, tier }: { bot: BotHello; st: BotSta
       <Src>* primary ({bot.primary_model}) · pnl frame · mark mid {p.mark_mid ? group(p.mark_mid) : '—'} · {p.ts_exch_us ? `${utc(p.ts_exch_us / 1000)} exch` : ''}{bot.fee_table.verified ? '' : ' · fees unverified'}</Src>
     </>
   );
-}
+});
 
-export function InventoryPanel({ bot, st, product }: { bot: BotHello; st: BotState; product: string }) {
+/** Re-renders only when `rev` (the frames it shows) changes: `st` is one mutable object. */
+export const InventoryPanel = memo(function InventoryPanel({ bot, st, product }: { rev: unknown;  bot: BotHello; st: BotState; product: string }) {
   const r = st.risk?.products[product];
   const d = st.desk[product];
   if (!r) return <div className="empty-label">Waiting for the first risk frame.</div>;
@@ -81,9 +84,10 @@ export function InventoryPanel({ bot, st, product }: { bot: BotHello; st: BotSta
       <Src>risk frame{d ? ' · vol from desk frame' : ''}</Src>
     </>
   );
-}
+});
 
-export function MarkoutsPanel({ bot, st, product }: { bot: BotHello; st: BotState; product: string }) {
+/** Re-renders only when `rev` (the frames it shows) changes: `st` is one mutable object. */
+export const MarkoutsPanel = memo(function MarkoutsPanel({ bot, st, product }: { rev: unknown;  bot: BotHello; st: BotState; product: string }) {
   const a = st.agg[product];
   if (!a) return <div className="empty-label">Waiting for the first markouts frame (once per second).</div>;
   const hs = bot.markout_horizons_s.map(String);
@@ -101,9 +105,10 @@ export function MarkoutsPanel({ bot, st, product }: { bot: BotHello; st: BotStat
       <Src>markouts frame · {a.model} · mean bps, + = good for us · hover for 95% CI</Src>
     </>
   );
-}
+});
 
-export function DeskPanel({ st, product }: { st: BotState; product: string }) {
+/** Re-renders only when `rev` (the frames it shows) changes: `st` is one mutable object. */
+export const DeskPanel = memo(function DeskPanel({ st, product }: { rev: unknown;  st: BotState; product: string }) {
   const d = st.desk[product];
   if (!d) return <div className="empty-label">Waiting for the first desk frame (once per second).</div>;
   const rows: [string, string][] = [
@@ -118,11 +123,12 @@ export function DeskPanel({ st, product }: { st: BotState; product: string }) {
       <Src>desk frame · {d.model} · tier {d.tier}</Src>
     </>
   );
-}
+});
 
 /** Our fills (one model at a time), with each horizon's markout as it matures. */
-export function FillsTable({ bot, st, model, tier }: { bot: BotHello; st: BotState; model: Model; tier: string }) {
-  const fills: FillFrame[] = st.fills.filter((f) => f.model === model).slice(-100).reverse();
+/** Re-renders only when `rev` (the frames it shows) changes: `st` is one mutable object. */
+export const FillsTable = memo(function FillsTable({ bot, st, model, tier }: { rev: unknown;  bot: BotHello; st: BotState; model: Model; tier: string }) {
+  const fills: FillFrame[] = st.fills.filter((f) => f.model === model).slice(-50).reverse();
   if (!fills.length) return <div className="empty">No {model} fills yet at this point in the replay.</div>;
   return (
     <table className="t">
@@ -131,15 +137,21 @@ export function FillsTable({ bot, st, model, tier }: { bot: BotHello; st: BotSta
         <th>Fee {tier}</th><th>Inv after</th>{bot.markout_horizons_s.map((h) => <th key={h} title={`markout at ${h} s, bps, + = good for us`}>{h}s</th>)}
       </tr></thead>
       <tbody>
-        {fills.map((f) => { const mk = st.markouts.get(`${f.model}:${f.fill_id}`) ?? {}; return (
-          <tr key={`${f.model}-${f.fill_id}`} title={`fill ${f.fill_id} · order ${f.order_id} · Coinbase trade ${f.trade_id} · mid at fill ${f.mid}`}>
-            <td>{f.ts_exch_us != null ? utc(f.ts_exch_us / 1000) : '—'}</td>
-            <td className={'l ' + (f.side === 'buy' ? 'bidc' : 'askc')}>{f.side === 'buy' ? 'Buy' : 'Sell'}</td>
-            <td>{group(f.price)}</td><td>{f.size}</td><td className="l">{f.cause === 'at_price' ? 'at px' : 'thru'}</td>
-            <td>{f.fee[tier] ?? '—'}</td><td className={signed(f.inventory_after)}>{f.inventory_after}</td>
-            {bot.markout_horizons_s.map((h) => { const m = mk[h]; return <td key={h} className={!m ? 'muted' : m.dropped ? 'muted' : m.markout_bps! > 0 ? 'pos' : m.markout_bps! < 0 ? 'neg' : ''} title={m?.dropped ? 'dropped: the window crossed a feed gap or the session ended' : m ? `${m.markout_usd} USD · mid ${m.mid}` : 'not matured yet'}>{!m ? '…' : m.dropped ? 'drop' : bps(m.markout_bps)}</td>; })}
-          </tr>); })}
+        {fills.map((f) => { const mk = st.markouts.get(`${f.model}:${f.fill_id}`) ?? {}; return <FillRow key={`${f.model}-${f.fill_id}`} f={f} mk={mk} n={Object.keys(mk).length} horizons={bot.markout_horizons_s} tier={tier} />; })}
       </tbody>
     </table>
   );
-}
+});
+
+/** One fill; re-renders only when one of its markouts matures (n) or the tier changes. */
+const FillRow = memo(function FillRow({ f, mk, horizons, tier }: { f: FillFrame; mk: Record<number, MarkoutFrame>; n: number; horizons: number[]; tier: string }) {
+  return (
+    <tr title={`fill ${f.fill_id} · order ${f.order_id} · Coinbase trade ${f.trade_id} · mid at fill ${f.mid}`}>
+      <td>{f.ts_exch_us != null ? utc(f.ts_exch_us / 1000) : '—'}</td>
+      <td className={'l ' + (f.side === 'buy' ? 'bidc' : 'askc')}>{f.side === 'buy' ? 'Buy' : 'Sell'}</td>
+      <td>{group(f.price)}</td><td>{f.size}</td><td className="l">{f.cause === 'at_price' ? 'at px' : 'thru'}</td>
+      <td>{f.fee[tier] ?? '—'}</td><td className={signed(f.inventory_after)}>{f.inventory_after}</td>
+      {horizons.map((h) => { const m = mk[h]; return <td key={h} className={!m ? 'muted' : m.dropped ? 'muted' : m.markout_bps! > 0 ? 'pos' : m.markout_bps! < 0 ? 'neg' : ''} title={m?.dropped ? 'dropped: the window crossed a feed gap or the session ended' : m ? `${m.markout_usd} USD · mid ${m.mid}` : 'not matured yet'}>{!m ? '…' : m.dropped ? 'drop' : bps(m.markout_bps)}</td>; })}
+    </tr>
+  );
+});

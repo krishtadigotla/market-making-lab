@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { group } from '../lib/decimal';
-import { AGGS } from '../lib/ladder';
-import { bookState } from '../lib/stream';
+import { AGGS, LADDER_LABEL } from '../lib/ladder';
+import { bookState, type LogEntry, type Trade } from '../lib/stream';
 import { useSessionList, useStream } from '../lib/useStream';
 import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
 import { DeskPanel, FillsTable, InventoryPanel, MarkoutsPanel, PnlPanel, TierSelect, usd } from './BotPanels';
 import { queueText } from '../lib/ladder';
 import type { Model } from '../lib/bot';
-import { Ladder, LADDER_LABEL } from './Ladder';
+import { Ladder } from './Ladder';
 import { PlayButton, Readout, SpeedSelect, Timeline } from './Transport';
 
 const BOT_OFF = 'This session streams without the bot (hello.bot is null), so there are no bot figures.';
@@ -68,7 +68,7 @@ export function Terminal() {
   const ses = hello?.session ?? null;
   const ready = !!(client && hello);
   const book = m?.book ?? null;
-  const warnCount = m ? m.log.filter((l) => l.level !== 'INFO').length : 0;
+  const warnCount = m ? m.counts.WARN + m.counts.HALT + m.counts.ERROR : 0;
   const tUs = m?.tUs ?? null;
   const total = ses?.records ?? 1;
   const tp = client && m ? {
@@ -130,7 +130,7 @@ export function Terminal() {
           {band ? <span className="num"><b className={band.primary.startsWith('-') ? 'neg' : /[1-9]/.test(band.primary) ? 'pos' : ''}>{usd(band.primary)}</b> <span className="muted">[{usd(band.min)} … {usd(band.max)}]</span></span> : <span className="muted">—</span>}</span>
         <span title={bot ? 'risk frame: primary inventory / max position' : BOT_OFF}><span className="k">Inv</span><span className="num">{risk && risk.products[product] ? `${risk.products[product].inventory[bot!.primary_model]} / ±${risk.products[product].max_position}` : '—'}</span></span>
         <span title={bot ? 'pnl frame: primary model fills' : BOT_OFF}><span className="k">Fills</span><span className="num">{pnl ? pnl.models[bot!.primary_model]?.fills ?? '—' : '—'}</span></span>
-        <span title="WARN and ERROR entries in the event log"><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
+        <span title="Every WARN, HALT and ERROR entry since the stream opened (the log keeps the latest 500)"><span className="k">Alerts</span><span className="num" style={{ color: warnCount ? 'var(--alert)' : undefined }}>{m ? warnCount : '—'}</span></span>
         <span className="spacer" />
         {bot && !bot.fee_table.verified && <span className="mini alertc" title={`Fee table: ${bot.fee_table.source ?? 'unknown source'}, retrieved ${bot.fee_table.retrieved ?? '—'}`}>fees unverified</span>}
         <span className="muted mini">{bot ? `Paper bot · ${product} · no real orders` : 'Recorded market only · bot off'}</span>
@@ -158,7 +158,7 @@ export function Terminal() {
                 <span className="lbl">Ladder</span>
                 <label className="mini">agg <select value={agg} onChange={(e) => setAgg(e.target.value)} aria-label="Price grouping">{AGGS.map((a) => <option key={a} value={a}>${a}</option>)}</select></label>
                 <span className="spacer" />
-                {(() => { const s = bookState(book, m!.seekingTo != null); return s === 'two-sided' ? book!.spread != null && <span className="mini num" title="spread from the book frame">spread {book!.spread}</span> : <span className={'mini ' + (s === 'invalid' ? 'alertc' : 'muted')} role="status">{LADDER_LABEL[s]}</span>; })()}
+                {(() => { const s = bookState(book, m!.seekingTo != null); return s === 'two-sided' ? book!.spread != null && <span className="mini num" title="spread from the book frame">spread {book!.spread}</span> : <span className={'mini ' + (s === 'invalid' ? 'alertc' : 'muted')} role="status" title={s === 'seeking' ? 'With the bot on, the server re-runs it from the session start up to the target (about 1 s per 2 min of recording)' : undefined}>{LADDER_LABEL[s]}{s === 'seeking' && m!.seekSentAt != null ? ` ${Math.floor((Date.now() - m!.seekSentAt) / 1000)} s` : ''}</span>; })()}
               </div>
               <div className="lrow lhead"><div>Bid</div><div style={{ justifyContent: 'center' }}>Price</div><div style={{ justifyContent: 'flex-start' }}>Ask</div></div>
               <Ladder book={book} agg={agg} seeking={m!.seekingTo != null} quotes={quotes} />
@@ -187,10 +187,10 @@ export function Terminal() {
             <aside className="rail" aria-label="PnL, inventory, markouts and desk metrics">
               {bot ? (
                 <>
-                  <div className="sec"><div className="lbl-row"><span className="lbl">PnL · band across 3 fill models</span><TierSelect bot={bot} tier={tier} onTier={setTier} /></div><PnlPanel bot={bot} st={bs!} product={product} tier={tier} /></div>
-                  <div className="sec"><div className="lbl">Inventory &amp; realized vol</div><InventoryPanel bot={bot} st={bs!} product={product} /></div>
-                  <div className="sec"><div className="lbl">Markouts · {bot.markout_horizons_s.join(' / ')} s</div><MarkoutsPanel bot={bot} st={bs!} product={product} /></div>
-                  <div className="sec"><div className="lbl">Desk metrics</div><DeskPanel st={bs!} product={product} /></div>
+                  <div className="sec"><div className="lbl-row"><span className="lbl">PnL · band across 3 fill models</span><TierSelect bot={bot} tier={tier} onTier={setTier} /></div><PnlPanel rev={bs!.pnl[product]} bot={bot} st={bs!} product={product} tier={tier} /></div>
+                  <div className="sec"><div className="lbl">Inventory &amp; realized vol</div><InventoryPanel rev={`${bs!.risk?.release_pos}:${bs!.desk[product]?.release_pos}`} bot={bot} st={bs!} product={product} /></div>
+                  <div className="sec"><div className="lbl">Markouts · {bot.markout_horizons_s.join(' / ')} s</div><MarkoutsPanel rev={bs!.agg[product]} bot={bot} st={bs!} product={product} /></div>
+                  <div className="sec"><div className="lbl">Desk metrics</div><DeskPanel rev={bs!.desk[product]} st={bs!} product={product} /></div>
                 </>
               ) : (
                 ['PnL · band across 3 fill models', 'Inventory & realized vol', 'Markouts', 'Desk metrics'].map((t) => (
@@ -212,7 +212,7 @@ export function Terminal() {
               <div className="pane-h"><span className="lbl">Our fills</span>
                 {bot && <select aria-label="Fill model" value={fModel} onChange={(e) => setFillsModel(e.target.value as Model)}>{bot.models.map((x) => <option key={x} value={x}>{x}{x === bot.primary_model ? ' (primary)' : ''}</option>)}</select>}
                 <span className="mini">fill + markout frames · fee {tier}</span></div>
-              <div className="tbody">{bot ? <FillsTable bot={bot} st={bs!} model={fModel} tier={tier} /> : <div className="empty">{BOT_OFF}</div>}</div>
+              <div className="tbody">{bot ? <FillsTable rev={bs!.rev} bot={bot} st={bs!} model={fModel} tier={tier} /> : <div className="empty">{BOT_OFF}</div>}</div>
             </section>
             <section aria-label="Time and sales">
               <div className="pane-h"><span className="lbl">Time &amp; sales</span><span className="mini">{products[0]} · trades frames · exch time</span></div>
@@ -220,11 +220,7 @@ export function Terminal() {
                 <table className="t">
                   <thead><tr><th>Time</th><th className="l" title="Aggressor (taker) side, converted by mmlab from Coinbase's maker-side field. Colour = the book side it traded against: a buy lifts the ask, a sell hits the bid.">Aggressor</th><th>Price</th><th>Size</th></tr></thead>
                   <tbody>
-                    {m!.trades.slice(-100).reverse().map((t) => (
-                      <tr key={`${t.pos}-${t.id}`}>
-                        <td>{t.ts_exch_us != null ? utc(t.ts_exch_us / 1000) : '—'}</td><td className={'l ' + (t.aggressor === 'buy' ? 'askc' : 'bidc')}>{t.aggressor === 'buy' ? 'Buy' : 'Sell'}</td><td>{group(t.price)}</td><td>{t.size}</td>
-                      </tr>
-                    ))}
+                    {m!.trades.slice(-50).reverse().map((t) => <TradeRow key={`${t.pos}-${t.id}`} t={t} />)}
                   </tbody>
                 </table>
                 {!m!.trades.length && <div className="empty">No trades yet at this point in the recording.</div>}
@@ -236,9 +232,7 @@ export function Terminal() {
                 <table className="t">
                   <thead><tr><th>Time</th><th className="l">Level</th><th className="l">Event</th></tr></thead>
                   <tbody>
-                    {m!.log.slice().reverse().map((l, i) => (
-                      <tr key={i} title={l.msg}><td title="exchange time">{l.tUs != null ? utc(l.tUs / 1000) : '—'}</td><td className={'l ' + (l.level === 'INFO' ? 'muted' : l.level === 'WARN' ? 'alertc' : 'neg')}>{l.level}</td><td className="l sans msg">{l.msg}</td></tr>
-                    ))}
+                    {m!.log.slice(-50).reverse().map((l) => <LogRow key={l.id} l={l} />)}
                   </tbody>
                 </table>
                 <div className="mini foot">Session {ses?.id} · {int(ses?.records ?? 0)} records · recorder start (local clock) {ses?.started_us != null ? `${utcDate(ses.started_us / 1000)} ${utc(ses.started_us / 1000)} UTC` : '—'} · via mmlab serve, stream v1</div>
@@ -290,3 +284,17 @@ function StatusPanel({ list, client, onRetry }: { list: ReturnType<typeof useSes
   if (client?.conn === 'closed') return <div className="status"><div className="lbl neg">Replay stream closed</div><p className="mini">{client.closeReason}</p><button onClick={onRetry}>Retry</button></div>;
   return <div className="status" aria-busy="true">Connecting to the replay stream…</div>;
 }
+
+/** Trades and log entries never change once received, so each row renders once. */
+const TradeRow = memo(function TradeRow({ t }: { t: Trade }) {
+  return (
+    <tr>
+      <td>{t.ts_exch_us != null ? utc(t.ts_exch_us / 1000) : '—'}</td><td className={'l ' + (t.aggressor === 'buy' ? 'askc' : 'bidc')}>{t.aggressor === 'buy' ? 'Buy' : 'Sell'}</td><td>{group(t.price)}</td><td>{t.size}</td>
+    </tr>
+  );
+});
+const LogRow = memo(function LogRow({ l }: { l: LogEntry }) {
+  return (
+    <tr title={l.msg}><td title="exchange time">{l.tUs != null ? utc(l.tUs / 1000) : '—'}</td><td className={'l ' + (l.level === 'INFO' ? 'muted' : l.level === 'WARN' ? 'alertc' : 'neg')}>{l.level}</td><td className="l sans msg">{l.msg}</td></tr>
+  );
+});

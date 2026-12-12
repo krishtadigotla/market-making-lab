@@ -25,7 +25,7 @@ export type CoreFrame = Hello | BookFrame | TradesFrame | StatusFrame | GapFrame
 export type Frame = CoreFrame | BotFrame;
 
 export type LogLevel = 'INFO' | 'WARN' | 'HALT' | 'ERROR';
-export type LogEntry = { pos: number | null; level: LogLevel; msg: string; tUs: number | null; code?: string };
+export type LogEntry = { id: number; pos: number | null; level: LogLevel; msg: string; tUs: number | null; code?: string };
 export type Trade = StreamTrade & { pos: number };
 /** One chart point per valid two-sided book frame; `brk` marks a hole (gap or forward seek): never draw across it. */
 export type SeriesPoint = { t: number; pos: number; mid: number; micro: number; midS: string; microS: string } | { t: number; pos: number; brk: true };
@@ -62,9 +62,20 @@ export class StreamModel {
   pos = -1;
   tUs: number | null = null;
 
+  /** Every entry ever logged, by level (the log itself keeps only KEEP_LOG entries). */
+  counts: Record<LogLevel, number> = { INFO: 0, WARN: 0, HALT: 0, ERROR: 0 };
+  private logSeq = 0;
+  /** Wall-clock time the seek in flight was sent (ms), to show how long it has run. */
+  seekSentAt: number | null = null;
+
   private note(level: LogLevel, msg: string, tUs: number | null, pos: number | null, code?: string) {
-    this.log.push({ level, msg, tUs, pos, code });
-    if (this.log.length > KEEP_LOG) this.log.splice(0, this.log.length - KEEP_LOG);
+    this.log.push({ id: ++this.logSeq, level, msg, tUs, pos, code });
+    this.counts[level]++;
+    if (this.log.length > KEEP_LOG) {
+      // Evict the oldest INFO first, so a flood of routine entries never pushes out a warning.
+      const i = this.log.findIndex((l) => l.level === 'INFO');
+      this.log.splice(i >= 0 ? i : 0, 1);
+    }
   }
 
   private at(pos: number, tUs: number | null) {
@@ -76,7 +87,7 @@ export class StreamModel {
     if (this.seekingTo != null && 'release_pos' in f) {
       // Frames already in flight when the seek was sent describe the old position: drop them.
       if (f.release_pos >= this.seekingTo) return;
-      if (f.type === 'status') this.seekingTo = null; // the server answers a seek with books, then a status
+      if (f.type === 'status') { this.seekingTo = null; this.seekSentAt = null; } // the server answers a seek with books, then a status
     }
     if (BOT_TYPES.has(f.type)) {
       const b = f as BotFrame;
@@ -97,7 +108,7 @@ export class StreamModel {
       case 'book': {
         const wasValid = this.book?.valid ?? null;
         this.book = c;
-        this.seekingTo = null;
+        this.seekingTo = null; this.seekSentAt = null;
         this.at(c.release_pos, c.ts_exch_us);
         if (wasValid === false && c.valid) this.note('INFO', 'Book valid again (new snapshot)', c.ts_exch_us, c.release_pos);
         if (c.valid && c.ts_exch_us != null) {
@@ -128,6 +139,8 @@ export class StreamModel {
       case 'gap':
         this.at(c.release_pos, c.ts_exch_us);
         this.gaps.push({ pos: c.release_pos, t0: c.ts_exch_us == null ? null : c.ts_exch_us / 1000, t1: null, reason: c.reason });
+        // v1: the book is invalid from a gap until the next snapshot. No book frame says so, so mark the last one.
+        if (this.book?.valid) this.book = { ...this.book, valid: false };
         if (this.series.length) this.pushPoint({ t: this.series[this.series.length - 1].t, pos: c.release_pos, brk: true });
         this.note('WARN', `${c.reason} — book invalid until the next snapshot`, c.ts_exch_us, c.release_pos);
         return;
@@ -161,6 +174,7 @@ export class StreamModel {
     const last = [...this.series].reverse().find((p) => !('brk' in p));
     this.tUs = forward ? this.tUs : last ? last.t * 1000 : null;
     this.seekingTo = target;
+    this.seekSentAt = Date.now();
   }
 }
 
