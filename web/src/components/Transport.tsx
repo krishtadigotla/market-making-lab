@@ -25,16 +25,6 @@ export const Readout = ({ pos, total }: Pick<TransportProps, 'pos' | 'total'>) =
   <span className="num readout" title="Recorded message: stream release position / records in the session">msg {int(Math.max(0, pos) + 1)} <span className="muted">/ {int(total)}</span></span>
 );
 
-/** Range over release positions. While dragging it shows the drag target; the client coalesces the seeks. */
-export function Scrubber({ pos, total, onSeek, className }: Pick<TransportProps, 'pos' | 'total' | 'onSeek'> & { className?: string }) {
-  const [drag, setDrag] = useState<number | null>(null);
-  return (
-    <input className={'scrub ' + (className ?? '')} type="range" aria-label="Replay position (recorded message number)"
-      min={0} max={Math.max(1, total - 1)} step={1} value={drag ?? Math.max(0, pos)}
-      onPointerDown={() => setDrag(Math.max(0, pos))} onPointerUp={() => setDrag(null)} onBlur={() => setDrag(null)}
-      onChange={(e) => { const v = Number(e.target.value); if (drag != null) setDrag(v); onSeek(v); }} />
-  );
-}
 
 /**
  * V3: session timeline over release positions. It draws only what has streamed in this
@@ -81,7 +71,15 @@ export function Timeline({ series, trades, gaps, pos, total, onSeek }: { series:
   };
   const drag = useRef(false);
   return (
-    <div ref={wrap} className="timeline" onPointerDown={(e) => { drag.current = true; (e.target as Element).setPointerCapture(e.pointerId); seekAt(e.clientX); }}
+    <div ref={wrap} className="timeline" tabIndex={0} role="slider" aria-label="Replay position (recorded message)"
+      aria-valuemin={1} aria-valuemax={Math.max(1, total)} aria-valuenow={Math.max(0, pos) + 1} aria-valuetext={`message ${Math.max(0, pos) + 1} of ${total}`}
+      onKeyDown={(e) => {
+        // ← → stay the global step hotkeys; these move in bigger jumps.
+        const big = Math.max(1, Math.round(total / 100));
+        const to = e.key === 'Home' ? 0 : e.key === 'End' ? total - 1 : e.key === 'PageUp' ? pos + big : e.key === 'PageDown' ? pos - big : null;
+        if (to != null) { e.preventDefault(); onSeek(Math.min(total - 1, Math.max(0, to))); }
+      }}
+      onPointerDown={(e) => { drag.current = true; (e.target as Element).setPointerCapture(e.pointerId); seekAt(e.clientX); }}
       onPointerMove={(e) => { if (drag.current) seekAt(e.clientX); }} onPointerUp={() => { drag.current = false; }}>
       <canvas ref={cv} style={{ width: '100%', height: H }} role="img" aria-label="Session timeline by recorded message: streamed mid path, trade counts, feed gaps and the playhead" />
     </div>

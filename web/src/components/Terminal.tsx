@@ -6,15 +6,13 @@ import { useSessionList, useStream } from '../lib/useStream';
 import { int, utc, utcDate } from '../lib/format';
 import { Chart } from './Chart';
 import { Ladder, LADDER_LABEL } from './Ladder';
-import { PlayButton, Readout, Scrubber, SpeedSelect, Timeline } from './Transport';
-
-export type TransportMode = 'top' | 'chart' | 'timeline';
-export type BotMode = 'inplace' | 'collapsed';
+import { PlayButton, Readout, SpeedSelect, Timeline } from './Transport';
 
 const NEEDS_ENGINE = 'Needs the paper execution engine — not built yet.';
 const FEED_COLOR: Record<string, string> = { replay: 'var(--profit)', live: 'var(--profit)', gap: 'var(--alert)', stale: 'var(--alert)', ended: 'var(--muted)', connecting: 'var(--muted)' };
 
-export function Terminal({ transport, bot, review = false }: { transport: TransportMode; bot: BotMode; review?: boolean }) {
+/** Replay Terminal, layout 1C with the session timeline under the grid and bot panels in place. */
+export function Terminal() {
   const [list, reloadList] = useSessionList();
   const [selId, setSelId] = useState<string | null>(null);
   const sessions = useMemo(() => (list.kind === 'ready' ? list.sessions : []), [list]);
@@ -45,19 +43,19 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName) && !(t as HTMLInputElement).classList?.contains('scrub')) return;
+      if (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return;
       if (e.metaKey || e.ctrlKey) { if (e.key.toLowerCase() === 'k') { e.preventDefault(); setOverlay('palette'); } return; }
       if (e.key === 'Escape') { setOverlay(null); return; }
       if (overlay) return;
       if (e.key === ' ') { e.preventDefault(); togglePlay(); }
       else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-        e.preventDefault(); if (review) e.stopImmediatePropagation(); // keep arrows for replay stepping in the review build
+        e.preventDefault();
         stepBy(e.key === 'ArrowRight' ? 1 : -1);
       } else if (e.key === '?') setOverlay('keys');
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [togglePlay, stepBy, overlay, review]);
+  }, [togglePlay, stepBy, overlay]);
 
   const hello = m?.hello ?? null;
   const ses = hello?.session ?? null;
@@ -74,7 +72,7 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
   const feed = client?.conn === 'closed' ? 'disconnected' : client?.conn === 'connecting' ? 'connecting' : st?.feed ?? 'connecting';
 
   return (
-    <div className={`app bot-${bot} tr-${transport}`}>
+    <div className="app">
       <header className="top" role="banner" aria-label="Top bar">
         <span className="wordmark">mmlab</span>
         <select aria-label="Symbol" disabled={products.length < 2} value={products[0] ?? ''}>
@@ -96,9 +94,6 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
             </option>
           ))}
         </select>
-        {transport === 'top' && tp && (
-          <span className="tr-inline"><PlayButton {...tp} /><SpeedSelect {...tp} /><Scrubber {...tp} /><Readout {...tp} /></span>
-        )}
         <span className="spacer" />
         {client && (
           <span className="pill" style={{ color: FEED_COLOR[feed] ?? 'var(--loss)' }} title={feed === 'gap' ? 'Sequence gap or disconnect in the recording: book invalid until the next snapshot' : feed === 'disconnected' ? client.closeReason : 'Stream state from mmlab serve'}>
@@ -144,12 +139,10 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
                 <div>{book?.valid && book.mid != null ? <>bid {group(book.best_bid!)} · ask {group(book.best_ask!)}</> : '—'}</div>
                 <div>{book?.valid && book.mid != null ? <>mid {group(book.mid)}</> : ''} <span className="muted">· book top {hello!.book_depth} · {hello!.conflation_ms} ms</span></div>
               </div>
-              {bot === 'inplace' && (
-                <div className="ticket" aria-label="Paper order ticket">
-                  <div className="lbl">Paper order</div>
-                  <div className="empty-label">{NEEDS_ENGINE} Clicking the ladder places nothing yet.</div>
-                </div>
-              )}
+<div className="ticket" aria-label="Paper order ticket">
+                <div className="lbl">Paper order</div>
+                <div className="empty-label">{NEEDS_ENGINE} Clicking the ladder places nothing yet.</div>
+              </div>
             </section>
 
             <section className="chartpane" aria-label="Chart">
@@ -161,27 +154,16 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
                 <div className="legend"><span title="mid field of each book frame"><i>—</i> mid (book)</span><span title="computed exactly in the UI from the top bid and ask level of each book frame"><i>┄</i> microprice (top level)</span><span><i className="alertc">▒</i> feed gap</span><span className="muted">quotes &amp; fills: no engine yet</span></div>
               </div>
               <Chart series={m!.series} gaps={m!.gaps} time={tUs != null ? tUs / 1000 : 0} start={ses?.started_us != null ? ses.started_us / 1000 : 0} windowMs={chartWin} />
-              {transport === 'chart' && tp && (
-                <div className="tr-bar"><PlayButton {...tp} /><SpeedSelect {...tp} /><Scrubber {...tp} /><Readout {...tp} /></div>
-              )}
             </section>
 
-            {bot === 'inplace' ? (
-              <aside className="rail" aria-label="PnL, inventory, markouts and desk metrics">
-                {['PnL · band across 3 fill models', 'Inventory & realized vol', 'Markouts · 1 / 5 / 10 / 30 s', 'Desk metrics'].map((t) => (
-                  <div className="sec" key={t}><div className="lbl">{t}</div><div className="empty-label">{NEEDS_ENGINE}</div></div>
-                ))}
-              </aside>
-            ) : (
-              <aside className="rail collapsed" aria-label="Bot panels (waiting on the engine)">
-                <div className="lbl">Bot panels</div>
-                <p className="empty-label">Waiting on the paper execution engine. They appear here once it exists:</p>
-                <ul className="mini">{['PnL band', 'Inventory & vol', 'Markouts', 'Desk metrics', 'Our fills', 'Paper orders'].map((x) => <li key={x}>{x}</li>)}</ul>
-              </aside>
-            )}
+            <aside className="rail" aria-label="PnL, inventory, markouts and desk metrics">
+              {['PnL · band across 3 fill models', 'Inventory & realized vol', 'Markouts · 1 / 5 / 10 / 30 s', 'Desk metrics'].map((t) => (
+                <div className="sec" key={t}><div className="lbl">{t}</div><div className="empty-label">{NEEDS_ENGINE}</div></div>
+              ))}
+            </aside>
           </main>
 
-          {transport === 'timeline' && tp && (
+          {tp && (
             <section className="tl-row" aria-label="Replay timeline">
               <div className="tl-ctl"><PlayButton {...tp} /><SpeedSelect {...tp} /><Readout {...tp} /></div>
               <Timeline series={m!.series} trades={m!.trades} gaps={m!.gaps} pos={tp.pos} total={total} onSeek={tp.onSeek} />
@@ -189,12 +171,10 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
           )}
 
           <div className="tapes">
-            {bot === 'inplace' && (
-              <section aria-label="Our fills">
-                <div className="pane-h"><span className="lbl">Our fills</span></div>
-                <div className="empty">No fills. {NEEDS_ENGINE} This replay shows the recorded market only.</div>
-              </section>
-            )}
+<section aria-label="Our fills">
+              <div className="pane-h"><span className="lbl">Our fills</span></div>
+              <div className="empty">No fills. {NEEDS_ENGINE} This replay shows the recorded market only.</div>
+            </section>
             <section aria-label="Time and sales">
               <div className="pane-h"><span className="lbl">Time &amp; sales</span><span className="mini">{products[0]} · trades frames · exch time</span></div>
               <div className="tbody">
@@ -236,6 +216,7 @@ export function Terminal({ transport, bot, review = false }: { transport: Transp
             {overlay === 'keys' ? (
               <div className="keys">
                 <kbd>Space</kbd><span>Play / pause replay</span><kbd>← →</kbd><span>Pause and step one recorded message</span>
+                <kbd>PgUp PgDn</kbd><span>Timeline: jump 1% (Home / End: start / end)</span>
                 <kbd>Esc</kbd><span>Close panel</span><kbd>⌘K</kbd><span>Command palette</span><kbd>?</kbd><span>This sheet</span>
                 <kbd className="off">B S ⇧B ⇧S C ⇧C</kbd><span className="muted">Paper orders — need the execution engine</span>
                 <kbd className="off">⇧Esc</kbd><span className="muted">KILL — needs a running bot</span>
