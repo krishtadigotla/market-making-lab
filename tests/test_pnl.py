@@ -78,7 +78,7 @@ def test_spread_capture_uses_the_mid_at_the_fill_timestamp(run):
 def test_report_is_json_and_labels_fee_verification(run):
     r, rep = run
     out = json.loads(json.dumps(public(rep)))
-    assert out["fee_table"]["verified"] is False
+    assert out["fee_table"]["verified"] is True and out["fee_table"]["superseded"]
     assert set(out["models"]) == set(MODELS)
     assert set(out["models"][PRIMARY]["components_usd"]) == set(COMPONENTS)
     assert set(out["models"][PRIMARY]["markouts"]) == {str(h) for h in HORIZONS_S}

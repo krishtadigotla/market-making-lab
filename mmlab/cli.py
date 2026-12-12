@@ -151,22 +151,31 @@ def _cmd_lab(args) -> int:
                              "fill_rate_per_min": r["fill_rate_per_min"],
                              "breakeven_maker_bps": r["breakeven_maker_bps"],
                              "edge_5s_bps": r["markouts"]["5"]["mean_bps"], "edge_5s_ci95_bps": r["markouts"]["5"]["ci95_bps"],
-                             "components_usd": r["components_usd"], "total_usd": r["total_usd"]})
+                             "components_usd": r["components_usd"], "total_usd": r["total_usd"],
+                             **({"gap_to_best_tier_bps": rep["vs_published_tiers"]["models"][m]["gap_to_best_bps"],
+                                 "tiers_breaking_even": rep["vs_published_tiers"]["models"][m]["tiers_breaking_even"]}
+                                if rep.get("vs_published_tiers") else {})})
     except (SessionFormatError, BotConfigError, ValueError) as e:
         print(f"{e}", file=sys.stderr)
         return EXIT_FAIL
+    vs = rep.get("vs_published_tiers")
     out = {"session": str(args.session), "product": rep["product"], "params": rep["params"],
-           "fee_table": rep["fee_table"], "valid_minutes": rep["valid_minutes"], "grid": rows}
+           "fee_table": rep["fee_table"], "valid_minutes": rep["valid_minutes"],
+           "best_tier": None if vs is None else {"name": vs["best_tier"], "maker_bps": vs["best_maker_bps"]},
+           "grid": rows}
     if args.json:
         print(json.dumps(out))
         return EXIT_OK
     print(f"{out['product']}  {out['session']}  ({out['valid_minutes']:.1f} valid min; fees verified: {out['fee_table']['verified']})")
-    print(f"{'latency':>8} {'model':>14} {'fills':>6} {'/min':>6} {'breakeven maker bps':>20} {'5 s edge bps [95% CI]':>28}")
+    if out["best_tier"]:
+        print(f"best published tier: {out['best_tier']['name']} at {out['best_tier']['maker_bps']:+.2f} bps maker")
+    print(f"{'latency':>8} {'model':>14} {'fills':>6} {'/min':>6} {'breakeven maker bps':>20} {'5 s edge bps [95% CI]':>28}  tiers that break even")
     for r in rows:
         ci = r["edge_5s_ci95_bps"]
         edge = "n/a" if r["edge_5s_bps"] is None else f"{r['edge_5s_bps']:+.3f} [{ci[0]:+.3f}, {ci[1]:+.3f}]" if ci else f"{r['edge_5s_bps']:+.3f}"
         be = "n/a" if r["breakeven_maker_bps"] is None else f"{r['breakeven_maker_bps']:+.3f}"
-        print(f"{r['latency_ms']:>6g}ms {r['model']:>14} {r['fills']:>6} {r['fill_rate_per_min'] or 0:>6.1f} {be:>20} {edge:>28}")
+        tiers = ", ".join(r.get("tiers_breaking_even") or []) or "none"
+        print(f"{r['latency_ms']:>6g}ms {r['model']:>14} {r['fills']:>6} {r['fill_rate_per_min'] or 0:>6.1f} {be:>20} {edge:>28}  {tiers}")
     return EXIT_OK
 
 

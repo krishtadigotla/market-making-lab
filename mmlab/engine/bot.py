@@ -94,12 +94,29 @@ def load_fee_table(session: Path | None = None, path: Path | None = None) -> dic
         with open(path, "rb") as fh:
             t = tomllib.load(fh)
         return {**t, "override": str(path)}
-    if session is not None:
-        meta = read_meta(session)
-        if meta.get("fee_table"):
-            return meta["fee_table"]
     with open(FEES_CONFIG, "rb") as fh:
-        return tomllib.load(fh)
+        current = tomllib.load(fh)
+    if session is not None:
+        stored = read_meta(session).get("fee_table")
+        if stored:
+            if stored.get("verified") or not current.get("verified"):
+                return stored
+            # The stored table was a placeholder; the schedule has since been verified.
+            return {**current, "superseded": f"unverified table stored at record time ({stored.get('retrieved')})"}
+    return current
+
+
+def best_tier(fee_table: dict) -> dict | None:
+    """The published tier with the lowest maker fee (first listed wins a tie)."""
+    ladder = fee_table.get("ladder") or []
+    return min(ladder, key=lambda t: t["maker_bps"]) if ladder else None
+
+
+def tiers_at_or_below(fee_table: dict, breakeven_bps: float | None) -> list[str]:
+    """Published tiers whose maker fee is low enough to break even at ``breakeven_bps``."""
+    if breakeven_bps is None:
+        return []
+    return [t["name"] for t in fee_table.get("ladder") or [] if t["maker_bps"] <= breakeven_bps]
 
 
 # ---- money -----------------------------------------------------------------------------

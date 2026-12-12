@@ -257,7 +257,7 @@ def analyze_run(result, product: str | None = None) -> dict:
         "session": result.session,
         "product": product,
         "params": st.params.public(sc),
-        "fee_table": {k: desk.fee_table.get(k) for k in ("verified", "retrieved", "source", "override")},
+        "fee_table": {k: desk.fee_table.get(k) for k in ("verified", "retrieved", "source", "override", "superseded")},
         "fee_rates_bps": {t: float(r * 10_000) for t, r in rates.items()},
         "grid_ms": grid.step_ns // 1_000_000,
         "valid_minutes": minutes,
@@ -267,8 +267,26 @@ def analyze_run(result, product: str | None = None) -> dict:
         "alerts": {code: sum(1 for a in desk.alerts if a.code == code) for code in sorted({a.code for a in desk.alerts})},
         "models": models,
         "band": band,
+        "vs_published_tiers": _vs_tiers(desk.fee_table, models),
         "markouts_by_aggressor_size": groups,
     }
+
+
+def _vs_tiers(fee_table: dict, models: dict) -> dict | None:
+    """Breakeven maker fee against the published ladder: the gap to the best real tier
+    (negative = it would take a rebate no tier offers) and which tiers break even."""
+    from mmlab.engine.bot import best_tier, tiers_at_or_below
+
+    best = best_tier(fee_table)
+    if best is None:
+        return None
+    out = {"best_tier": best["name"], "best_maker_bps": best["maker_bps"], "verified": bool(fee_table.get("verified")),
+           "models": {}}
+    for m, r in models.items():
+        be = r["breakeven_maker_bps"]
+        out["models"][m] = {"gap_to_best_bps": None if be is None else be - best["maker_bps"],
+                            "tiers_breaking_even": tiers_at_or_below(fee_table, be)}
+    return out
 
 
 def public(report: dict) -> dict:

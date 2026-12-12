@@ -120,7 +120,8 @@ def test_hello_announces_minor_1_and_the_bot(client):
         assert h["v"] == 1 and h["minor"] == 1
         bot = h["bot"]
         assert bot["products"] == ["ETH-USD"] and bot["primary_model"] == "probabilistic"
-        assert bot["fee_table"]["verified"] is False and set(bot["fee_tiers"]) == {"retail", "top"}
+        assert bot["fee_table"]["verified"] is True and set(bot["fee_tiers"]) == {"retail", "top"}
+        assert bot["fee_table"]["ladder"][0]["name"] == "VIP 8"
         assert bot["params"]["ETH-USD"]["quote_size"] == "0.05"
         _until(ws, lambda f: f["type"] == "fill")
 
