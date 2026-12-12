@@ -107,4 +107,9 @@
 - **Context:** owner deferred it on 2026-12-12; the replay-only host does not record.
 - **Depends on:** the live-hosting slice gate above.
 
+### Lab tab copy is out of date (QA 2026-12-12, ISSUE-003, low)
+- **What:** the Lab tab says "The latency study needs the paper execution engine and the Lab runner. Neither is built yet". Both exist now (`python3 -m mmlab sim`, `python3 -m mmlab lab`). Until the Lab view is built, point to `mmlab lab` and the README results instead.
+- **Where:** web (UI lane).
+
 ## Completed
+- QA 2026-12-12: KILL clipped at the 1280 px fallback (ISSUE-001, 1c5fa6d); forward seek mixed old and new state with no "seeking…" (ISSUE-002, 0208e4c).
