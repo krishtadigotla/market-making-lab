@@ -63,7 +63,7 @@ class DemoGuard:
         if scope["type"] != "websocket":
             return await self.app(scope, receive, send)
         query = parse_qs(scope.get("query_string", b"").decode())
-        if query.get("mode", ["replay"])[0] == "live":
+        if "live" in query.get("mode", []):  # every value: the app honours any mode=live
             return await self._refuse(receive, send, "replay-only host: live mode is not available here")
         ip = (scope.get("client") or ("unknown", 0))[0]
         if self.by_ip.get(ip, 0) >= self.per_ip:
@@ -87,7 +87,7 @@ def build_app(sessions_dir: str | Path, trusted_proxies: list[str], *, per_ip: i
               max_replays: int = MAX_REPLAYS):
     """The full ASGI app for the public host (outermost layer first: proxy headers, guard, app)."""
     root = Path(sessions_dir).resolve()
-    app = create_app(root)
+    app = create_app(root, allow_live=False)  # D10; independent of the guard below
 
     @app.get("/api/health")
     def health():

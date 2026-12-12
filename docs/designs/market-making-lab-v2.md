@@ -230,6 +230,13 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 - A client more than 20,000 frames behind is dropped with `MM-API-006`, so one slow tab never slows the bot.
 - When the hub stops (60 s after the last client leaves), it sends the final `pnl`/`markouts`/`desk`/`risk` frames and `status: ended`. The recording is finalized (`status: interrupted`, meaning stopped on purpose) and appears in `GET /api/sessions`.
 
+**Hardening from the branch review (2026-12-12).**
+- `create_app(allow_live=False)` refuses `mode=live` in the app itself. The public `--demo` host uses it, and its guard now checks *every* `mode` value: `?mode=replay&mode=live` used to slip past the guard, because the guard read the first value and FastAPI reads the last.
+- Live mode refuses a browser `Origin` other than localhost. CORS does not cover WebSockets, so without this check any web page could drive the shared live bot.
+- `bot=0` on a live stream hides the bot's frames for that client only (`hello.bot` is null, and kill/resume return `MM-API-003`). The shared hub always runs the bot.
+- If the live engine fails, the hub stops, the recording is finalized, and clients get `MM-API-007` and then `status: ended`.
+- In replay, a malformed `seek` / `speed` value returns `MM-API-003` instead of dropping the stream.
+
 **Smoke test on the real feed** (2026-12-12 05:44 UTC, ETH-USD, 20 s): `connecting` → `live`, feed latency 23–43 ms, 232 `book` and 127 `quotes` frames, 1 primary paper fill, session recorded and finalized.
 
 ### Feasibility spike (build step 2): method, results and the headline decision

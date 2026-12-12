@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from pathlib import Path
 
@@ -84,6 +85,13 @@ class Coalescer:
     def drop_all(self) -> None:
         self.held.clear()
 
+    async def send_now(self, frames: list[dict]) -> None:
+        """Frames caused by a control: everything older that was held goes first, then these,
+        so a held pre-control snapshot can never arrive after a post-control one."""
+        await self.flush_all()
+        for f in frames:
+            await self._send(f)
+
 
 def session_summary(path: Path) -> dict:
     m = read_meta(path)
@@ -119,6 +127,21 @@ def clamp_speed(x: float) -> float:
 
 
 _INDEXING: set[Path] = set()
+_BACKGROUND: set[asyncio.Task] = set()
+
+
+def _number(x, kind):
+    """``kind(x)`` for a client-supplied number, or None if it is not one (bools rejected)."""
+    if isinstance(x, bool):
+        return None
+    try:
+        v = kind(x)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return v if v == v and v not in (float("inf"), float("-inf")) else None
+
+
+LOCAL_ORIGIN = re.compile(r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?")
 
 
 async def ensure_index(path: Path) -> None:
@@ -144,7 +167,9 @@ def make_live_bot(products: list[str]) -> BotFrames | None:
         return None
 
 
-def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_idle_s: float = 60.0) -> FastAPI:
+def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_idle_s: float = 60.0,
+               allow_live: bool = True) -> FastAPI:
+    """``allow_live=False`` is the replay-only public host (eng decision D10): ``mode=live`` is refused."""
     from .live import LiveHub
 
     root = Path(sessions_dir).resolve()
@@ -165,10 +190,24 @@ def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_id
     async def stream(ws: WebSocket, session: str | None = None, speed: float = 1.0, mode: str = "replay",
                      bot: int = 1, product: str | None = None):
         await ws.accept()
+        if "live" in ws.query_params.getlist("mode") and mode != "live":
+            mode = "live"  # any mode=live wins, so no guard can be bypassed with a repeated parameter
         if mode == "live":
             from mmlab.feed.products import scale_for
 
-            products = tuple(sorted((product or DEFAULT_LIVE_PRODUCT).split(",")))
+            if not allow_live:
+                await ws.send_json(error_frame("MM-API-002", "live mode is not available on this host",
+                                               "this host is replay-only; open a recording with ?session=<id>"))
+                await ws.close()
+                return
+            origin = ws.headers.get("origin")
+            if origin is not None and not LOCAL_ORIGIN.fullmatch(origin):
+                # browsers do not apply CORS to WebSockets: refuse other sites driving the shared live bot
+                await ws.send_json(error_frame("MM-API-002", f"live mode refuses origin {origin!r}",
+                                               "open the Terminal from localhost"))
+                await ws.close()
+                return
+            products = tuple(sorted(set((product or DEFAULT_LIVE_PRODUCT).split(","))))
             try:
                 for p in products:
                     scale_for(p)
@@ -180,12 +219,12 @@ def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_id
             hub = hubs.get(products)
             if hub is None or not hub.running:
                 kwargs = {"connect": live_connect} if live_connect is not None else {}
-                hub = LiveHub(list(products), root, make_live_bot if bot else (lambda ps: None),
-                              idle_s=live_idle_s, **kwargs)
+                # the shared hub always runs the bot; a bot=0 client just does not see its frames
+                hub = LiveHub(list(products), root, make_live_bot, idle_s=live_idle_s, **kwargs)
                 hubs[products] = hub
                 hub.start()
             try:
-                await live_stream(ws, hub)
+                await live_stream(ws, hub, bot=bool(bot))
             except WebSocketDisconnect:
                 pass
             return
@@ -195,7 +234,9 @@ def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_id
                                            "pick an id from GET /api/sessions"))
             await ws.close()
             return
-        asyncio.create_task(ensure_index(root / session))
+        task = asyncio.create_task(ensure_index(root / session))
+        _BACKGROUND.add(task)  # the loop keeps only a weak reference to tasks
+        task.add_done_callback(_BACKGROUND.discard)
         try:
             await ReplaySession(ws, root / session, known[session], clamp_speed(speed), bot=bool(bot)).run()
         except WebSocketDisconnect:
@@ -205,9 +246,13 @@ def create_app(sessions_dir: str | Path = "sessions", live_connect=None, live_id
     return app
 
 
-async def live_stream(ws: WebSocket, hub) -> None:
-    """One client of a live hub: frames out, kill/resume in."""
+BOT_FRAME_TYPES = frozenset({"quotes", "fill", "markout", "pnl", "markouts", "desk", "risk", "alert"})
+
+
+async def live_stream(ws: WebSocket, hub, bot: bool = True) -> None:
+    """One client of a live hub: frames out, kill/resume in. ``bot=False`` hides the bot's frames."""
     q = hub.join()
+    has_bot = bot and hub.bf is not None
 
     async def controls():
         while True:
@@ -221,7 +266,7 @@ async def live_stream(ws: WebSocket, hub) -> None:
                 continue
             action = msg.get("action")
             if action in ("kill", "resume"):
-                if hub.bf is None:
+                if not has_bot:
                     await ws.send_json(error_frame("MM-API-003", f"{action}: this stream has no bot",
                                                    "open the live stream with bot=1"))
                 elif action == "resume" and msg.get("confirm") is not True:
@@ -253,6 +298,11 @@ async def live_stream(ws: WebSocket, hub) -> None:
                     await ws.close()
                     return
                 continue
+            if not has_bot:
+                if f["type"] in BOT_FRAME_TYPES:
+                    continue
+                if f["type"] == "hello":
+                    f = {**f, "bot": None}
             await ws.send_json(f)
             if f["type"] == "status" and f["feed"] == "ended":
                 return
@@ -365,9 +415,18 @@ class ReplaySession:
                     self.playing = False
                     await self.out.flush_all()  # the paused screen shows the state at the pause
                 elif action == "speed":
-                    self.speed, anchor_wall = clamp_speed(msg.get("value", 1)), None
+                    value = _number(msg.get("value", 1), float)
+                    if value is None:
+                        await self.ws.send_json(error_frame("MM-API-003", f"speed: bad value {msg.get('value')!r}",
+                                                            'send {"type":"control","action":"speed","value":4}'))
+                        continue
+                    self.speed, anchor_wall = clamp_speed(value), None
                 elif action == "seek":
-                    target = int(msg.get("release_pos", 0))
+                    target = _number(msg.get("release_pos", 0), int)
+                    if target is None or target < 0:
+                        await self.ws.send_json(error_frame("MM-API-003", f"seek: bad release_pos {msg.get('release_pos')!r}",
+                                                            "send a release position >= 0 from a frame's release_pos"))
+                        continue
                     fb, it, pending = await asyncio.to_thread(self._fast_forward, self.path, target)
                     self.out.drop_all()
                     if self.bf is not None:
@@ -393,8 +452,7 @@ class ReplaySession:
                     ctl = {"action": action}
                     self.bot_controls.append((fb.last_pos + 1, ctl))
                     self.bf.desk.control(ctl)
-                    for f in self.bf.after_control():
-                        await self.ws.send_json(f)
+                    await self.out.send_now(self.bf.after_control())
                 elif action in ("order", "cancel", "cancel_all", "params"):
                     await self.ws.send_json(error_frame("MM-API-005", f"{action} is reserved for the paper-ticket milestone",
                                                         "see stream format v1.1 in the v2 plan"))

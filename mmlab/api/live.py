@@ -23,7 +23,7 @@ from pathlib import Path
 from mmlab.feed.events import BookUpdate, Trades, events_from_record
 from mmlab.feed.recorder import default_connect, record
 
-from .stream import BOOK_DEPTH, CONFLATION_MS, STREAM_MINOR, STREAM_VERSION, BotFrames, FrameBuilder
+from .stream import BOOK_DEPTH, CONFLATION_MS, STREAM_MINOR, STREAM_VERSION, BotFrames, FrameBuilder, error_frame
 
 LIVE_MAX_S = 7 * 24 * 3600   # a live session is one recording; it is finalized when the hub stops
 STALE_S = 2.0                # plan state spec: "Stale (no update > 2 s)"
@@ -48,6 +48,7 @@ class LiveHub:
         self.last_recv_ns: int | None = None
         self.latency_ms: float | None = None
         self.result = None
+        self.failed: str | None = None
         self._tasks: list[asyncio.Task] = []
         self._idle_since: float | None = None
 
@@ -70,6 +71,17 @@ class LiveHub:
             self.records.put_nowait(None)
 
     async def _consume(self) -> None:
+        try:
+            await self._consume_records()
+        except Exception as e:  # never leave a hub that records but no longer streams
+            self.failed = f"{type(e).__name__}: {e}"
+            self.stop.set()
+            self.fb.feed = "ended"
+            self._broadcast([error_frame("MM-API-007", f"live engine stopped: {self.failed}",
+                                         "reconnect to start a new live session; the recording so far is kept"),
+                             self.status_frame()])
+
+    async def _consume_records(self) -> None:
         while True:
             rec = await self.records.get()
             if rec is None:
