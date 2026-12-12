@@ -70,6 +70,34 @@ describe('StreamModel', () => {
     expect(m.book?.release_pos).toBe(10);
   });
 
+  it('a forward seek ignores frames still in flight from before it, and stays "seeking" until its answer (QA 2026-12-12)', () => {
+    // Seen at 64x on a 2-hour session: seeking from msg ~40 to the end, stale frames (pos < target) arrived
+    // before the server's answer, cleared "seeking" at once and mixed the old position into the panels.
+    const m = new StreamModel();
+    m.apply(book(40, [['100.00', '1']], [['100.10', '1']]));
+    m.seek(98_756);
+    m.apply(book(41, [['101.00', '1']], [['101.10', '1']])); // sent before the server saw the seek
+    m.apply(status(42));
+    m.apply({ v: 1, type: 'trades', product: 'BTC-USD', release_pos: 43, ts_exch_us: T0, trades: [{ id: 'z', ts_exch_us: T0, price: '101.10', size: '0.1', aggressor: 'buy' }] });
+    expect(m.seekingTo).toBe(98_756);
+    expect(bookState(m.book, m.seekingTo != null)).toBe('seeking');
+    expect(m.book?.release_pos).toBe(40);
+    expect(m.trades).toEqual([]);
+    expect(m.pos).toBe(98_755);
+    m.apply(book(98_755, [['105.00', '1']], [['105.10', '1']], true, 60_000_000)); // the seek's answer: target - 1
+    expect(m.seekingTo).toBeNull();
+    expect(m.book?.release_pos).toBe(98_755);
+  });
+
+  it('a forward seek to the very end accepts an answer a few records short of the target (trailing markers)', () => {
+    const m = new StreamModel();
+    m.apply(book(40, [['100.00', '1']], [['100.10', '1']]));
+    m.seek(5000);
+    m.apply(book(4998, [['105.00', '1']], [['105.10', '1']], true, 60_000_000));
+    expect(m.seekingTo).toBeNull();
+    expect(m.book?.release_pos).toBe(4998);
+  });
+
   it('a forward seek leaves a hole in the chart rather than a line across unseen data', () => {
     const m = new StreamModel();
     m.apply(book(1, [['100.00', '1']], [['100.10', '1']]));

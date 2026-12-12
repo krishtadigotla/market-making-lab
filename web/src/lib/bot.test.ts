@@ -106,6 +106,15 @@ describe('StreamModel with the bot (v1.1)', () => {
     expect(m.bot.fills).toHaveLength(1);
   });
 
+  it('a forward seek ignores bot frames still in flight from before it (QA 2026-12-12)', () => {
+    const m = new StreamModel();
+    m.apply(fill(10, 1)); m.apply(pnlFrame(10));
+    m.seek(5000);
+    m.apply(fill(12, 2)); m.apply(pnlFrame(12)); // sent before the server saw the seek
+    expect(m.bot.fills.map((f) => f.fill_id)).toEqual([1]);
+    expect(m.bot.pnl['ETH-USD']?.release_pos).toBe(10); // kept until the answer replaces it; the stale one is not applied
+  });
+
   it('a forward seek leaves a hole in our quote line', () => {
     const m = new StreamModel();
     m.apply(quotes(10, '1451.19', '1451.34'));

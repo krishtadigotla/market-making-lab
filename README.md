@@ -2,11 +2,25 @@
 
 A paper market maker on real Coinbase order-book data, plus the synthetic simulator it grew out of (v1, below). Paper trading only: nothing here can place a real order.
 
-## Research note (v2, draft): what maker fee does it take to break even, and does latency change it?
+## Research note (v2): what maker fee does it take to break even, and does latency change it?
 
-> **Status: draft, all three products in.** ETH-USD (headline) and SOL-USD were recorded for 2 hours each on 2026-12-12 with no gaps, and BTC-USD for 2.6 hours on 2026-12-11. Fees are Coinbase Advanced's **published** US spot schedule, read 2026-12-12 (`config/fees.toml`).
+> ETH-USD and SOL-USD were recorded for 2 hours each on 2026-12-12 with no gaps, and BTC-USD for 2.6 hours on 2026-12-11. Fees are Coinbase Advanced's **published** US spot schedule, read 2026-12-12 (`config/fees.toml`). The tables come from `python3 -m mmlab lab` and `calibrate` on the sessions under Data.
 
 **Answer in one line:** a passive one-lot market maker at the touch needs a **maker rebate** to break even: about **0.3 bps on ETH-USD** and **0.8 bps on BTC-USD**. That holds at every latency from 50 ms to 1 s, and in all three queue models. **No published Coinbase tier pays a rebate:** the best, VIP 8, charges 0.00%. So the strategy loses money at every real tier, and at the owner's actual tier (Intro, 0.50%) it loses about 50 bps of notional per fill. SOL-USD is inconclusive: its queue-model band straddles zero.
+
+<!-- Screenshots go in docs/img/. Add the PNGs, then uncomment:
+![Terminal replaying the ETH-USD session: book, paper bot quotes and the three-model PnL band](docs/img/terminal-replay.png)
+![Lab: breakeven maker fee vs latency per queue model, with the published fee tiers marked](docs/img/lab-breakeven.png)
+-->
+
+### Headline: breakeven vs the real fee ladder
+| Product | Primary breakeven maker fee (50 ms – 1 s) | Best published tier (VIP 8) | Gap | Tiers that break even (primary) |
+|---|---|---|---|---|
+| ETH-USD | −0.30 to −0.36 bps | 0.00 bps | −0.30 to −0.36 bps | none |
+| BTC-USD | −0.77 to −0.83 bps | 0.00 bps | −0.77 to −0.83 bps | none |
+| SOL-USD | −0.01 to −0.32 bps (band −1.8 to +4.2) | 0.00 bps | −0.01 to −0.32 bps | none (primary); VIP 3–8 in the optimistic model |
+
+The ladder runs Intro 50 · Advanced 1 35 · Advanced 2 15 · Advanced 3 10 · VIP 1 6 · VIP 2 4 · VIP 3 1 · VIP 4–8 0 bps maker. `mmlab lab` prints which tiers break even for every row.
 
 ### Question
 A passive market maker on Coinbase Advanced spot posts at the touch and earns the spread when someone trades with it. It loses when the price keeps moving after its fill (adverse selection), and it pays a maker fee. **What maker fee, possibly negative (a rebate), would make it break even? And how does that change as its order latency goes from 50 ms to 1 s?**
@@ -36,15 +50,7 @@ Measured feed facts:
   - SOL quotes 1 SOL with a 10 SOL limit.
   - BTC quotes 0.001 BTC with a 0.01 BTC limit.
 - **Latency.** Each order reaches the exchange, and each cancel takes effect, a fixed latency after the decision, in exchange time. A quote waiting to be replaced can still fill in that window. Orders are post-only.
-- **Fills.** Level 2 has no order IDs, so the bot's queue position is modelled with three queue models (below). The headline uses the probabilistic one.
-  - A paper order joins the back of the visible size.
-  - Trades at its price use up the queue ahead first; any extra fills the order.
-  - A trade beyond its price fills it completely.
-  - A size drop not explained by a trade within 100 ms of exchange time counts as a cancel.
-- **The three models.** Each puts a cancel in a different place:
-  - **pessimistic:** behind us;
-  - **probabilistic (primary):** ahead of us in proportion to our position in the queue;
-  - **optimistic:** ahead of us.
+- **Fills.** Simulated with three queue models; see the next section.
 - **PnL, exact.** Money is kept as integers. For every model and fee tier, total PnL = spread capture + adverse selection (first 1 s) + later drift + gap drift + bucketing − fees, with zero error.
   - *Spread capture* is measured against the mid at the trade's exchange time, which is before the book shows the trade.
   - *Bucketing* is the mid's move from the fill to the end of its 50 ms grid bucket. That is the fill's **immediate price impact**: the first ≤ 50 ms of adverse selection.
@@ -52,7 +58,34 @@ Measured feed facts:
 - **Breakeven maker fee** = gross PnL before fees ÷ traded notional. It is the maker fee, in bps, at which the run's total PnL is exactly zero; negative means a rebate is needed.
 - **Edge per fill** = the mean 5 s markout, in bps. Its 95% CI is a 1-minute block bootstrap.
 
-Reproduce with `python3 -m mmlab lab <session>` (the grid), `python3 -m mmlab sim <session>` (one run in full) and `python3 -m mmlab calibrate <session>`.
+To reproduce, see [How to run it](#how-to-run-it).
+
+### The three fill models and their calibration
+Level 2 has no order IDs, so the bot's queue position is modelled with three queue models. The headline uses the probabilistic one. All three share these rules:
+- A paper order joins the back of the visible size.
+- Trades at its price use up the queue ahead first; any extra fills the order.
+- A trade beyond its price fills it completely.
+- A size drop not explained by a trade within 100 ms of exchange time counts as a cancel.
+
+**The three models.** Each puts a cancel in a different place:
+- **pessimistic:** behind us;
+- **probabilistic (primary):** ahead of us in proportion to our position in the queue;
+- **optimistic:** ahead of us.
+
+**How far to trust them.** There is no ground truth for where a paper order would have sat in the queue: Coinbase level 2 has no order IDs, and the lab never places real orders. What the data *does* fix is how far each assumption can go:
+
+- A cancel can be behind us only while there is visible size behind us, and ahead of us only while there is size ahead.
+- The pessimistic and optimistic models are exactly those two extremes.
+- So under price-time priority, a real order's queue position and fill quantity lie inside the band at every moment. A test checks this after every event.
+
+`python3 -m mmlab calibrate` measures how wide the band really is. Ambiguous cancel volume at the bot's levels is **2.9% on ETH, 5.9% on BTC and 8.7% on SOL**. That ordering matches the band widths in the results below. On the 2.6-hour BTC session:
+
+- **Cancel volume:** 60% of the cancel volume at the bot's price levels is *forced* ahead, and only **6% is genuinely ambiguous**.
+- **Why it still matters:** that 6% sits at the front of the queue, where fills happen, so it still moves fill counts by about ±30% (5.7k / 6.8k / 9.3k fills).
+- **Matching window:** trades matched late to their book change level off by 100 ms (2 → 40 → 86 → 89 BTC at 5 / 25 / 100 / 250 ms). That is consistent with the measured lag and confirms the 100 ms window. Smaller windows count a trade's own book change as a cancel as well, which inflates fills.
+- **What holds:** BTC's breakeven is negative in every model at every window. The credible range is about −1.1 to −0.2 bps, with the primary model at −0.77 (and within −0.75 to −0.77 for any window of 25 ms or more).
+- **ETH:** late matches also level off by 100 ms (11 → 119 → 224 → 235 ETH at 5 / 25 / 100 / 250 ms). The breakeven stays between −0.47 and −0.31 bps in every model at every window.
+- **What the band does not bracket:** PnL and breakeven. The same orders filled at different moments meet different mids, so these numbers are always reported per model.
 
 ### Result: ETH-USD (headline)
 | Latency | Fills / min (primary) | Breakeven maker fee, bps: pessimistic · **primary** · optimistic | 5 s edge per fill, bps, primary [95% CI] | PnL, primary: VIP 8 (0 bps) · Intro (50 bps) |
@@ -109,31 +142,6 @@ Reproduce with `python3 -m mmlab lab <session>` (the grid), `python3 -m mmlab si
   - With a one-tick spread (0.002 bps) there is almost no spread to earn. Adverse selection, about 0.7 bps per fill at 5 s, takes it all at any speed.
 - **Latency changes how often the bot trades, not what each trade is worth.** It goes from 45 fills per minute at 50 ms to 23 at 1 s.
 
-### Breakeven vs the real fee ladder
-| Product | Primary breakeven maker fee (50 ms – 1 s) | Best published tier (VIP 8) | Gap | Tiers that break even (primary) |
-|---|---|---|---|---|
-| ETH-USD | −0.30 to −0.36 bps | 0.00 bps | −0.30 to −0.36 bps | none |
-| BTC-USD | −0.77 to −0.83 bps | 0.00 bps | −0.77 to −0.83 bps | none |
-| SOL-USD | −0.01 to −0.32 bps (band −1.8 to +4.2) | 0.00 bps | −0.01 to −0.32 bps | none (primary); VIP 3–8 in the optimistic model |
-
-The ladder runs Intro 50 · Advanced 1 35 · Advanced 2 15 · Advanced 3 10 · VIP 1 6 · VIP 2 4 · VIP 3 1 · VIP 4–8 0 bps maker. `mmlab lab` prints which tiers break even for every row.
-
-### How far to trust the fill models
-There is no ground truth for where a paper order would have sat in the queue: Coinbase level 2 has no order IDs, and the lab never places real orders. What the data *does* fix is how far each assumption can go:
-
-- A cancel can be behind us only while there is visible size behind us, and ahead of us only while there is size ahead.
-- The pessimistic and optimistic models are exactly those two extremes.
-- So under price-time priority, a real order's queue position and fill quantity lie inside the band at every moment. A test checks this after every event.
-
-`python3 -m mmlab calibrate` measures how wide the band really is. Ambiguous cancel volume at the bot's levels is **2.9% on ETH, 5.9% on BTC and 8.7% on SOL**. That ordering matches the band widths above. On the 2.6-hour BTC session:
-
-- **Cancel volume:** 60% of the cancel volume at the bot's price levels is *forced* ahead, and only **6% is genuinely ambiguous**.
-- **Why it still matters:** that 6% sits at the front of the queue, where fills happen, so it still moves fill counts by about ±30% (5.7k / 6.8k / 9.3k fills).
-- **Matching window:** trades matched late to their book change level off by 100 ms (2 → 40 → 86 → 89 BTC at 5 / 25 / 100 / 250 ms). That is consistent with the measured lag and confirms the 100 ms window. Smaller windows count a trade's own book change as a cancel as well, which inflates fills.
-- **What holds:** BTC's breakeven is negative in every model at every window. The credible range is about −1.1 to −0.2 bps, with the primary model at −0.77 (and within −0.75 to −0.77 for any window of 25 ms or more).
-- **ETH:** late matches also level off by 100 ms (11 → 119 → 224 → 235 ETH at 5 / 25 / 100 / 250 ms). The breakeven stays between −0.47 and −0.31 bps in every model at every window.
-- **What the band does not bracket:** PnL and breakeven. The same orders filled at different moments meet different mids, so these numbers are always reported per model.
-
 ### Limitations
 - **No ground truth for queue position.** Results assume price-time priority, no hidden or iceberg size, and that our small paper orders would not have changed what anyone else did (self-impact is ignored).
 - **PnL is not bracketed by the band.** The three models bound queue position and fill *quantity* per order, not PnL: an order filled earlier or later meets a different mid.
@@ -142,6 +150,40 @@ There is no ground truth for where a paper order would have sat in the queue: Co
 - **One session per product, two hours each, recorded at night US time (BTC 20:24 UTC on 2026-12-11; ETH and SOL 04:33 UTC on 2026-12-12).** Busier hours could differ. BTC's session also has a 19-minute hole from a laptop sleep, flagged and excluded.
 - **Latency is simulated.** It is a fixed delay in exchange time; real latency varies, and is worst when prices move fast.
 - **Clock.** Feed-latency figures include the offset of the laptop clock (synced by NTP).
+
+### How to run it
+Everything is paper only: mmlab has no order-sending code, and the only frames it sends to Coinbase are the public channel subscriptions.
+
+```
+pip install -r requirements.txt
+python3 -m pytest              # Python tests, including the demo-host tests in mmlab/ops
+npm --prefix web ci            # web app; Node version in web/.nvmrc
+```
+
+- **Record** the public feed (no API key), one connection per product. On macOS it keeps the laptop awake unless you pass `--allow-sleep`:
+  ```
+  python3 -m mmlab record --product ETH-USD --product SOL-USD --duration 2h   # → sessions/<UTC>-<products>/
+  ```
+- **Sim:** one run in full (PnL attribution, markouts, desk metrics) at one latency:
+  ```
+  python3 -m mmlab sim sessions/<id> --latency-ms 50 [--fee-table config/fees.toml] [--json]
+  ```
+- **Lab:** the grid behind the tables above (breakeven maker fee and 5 s edge per queue model and latency, and which tiers break even), plus the calibration:
+  ```
+  python3 -m mmlab lab sessions/<id> [--latency-ms 50 --latency-ms 1000] [--json]
+  python3 -m mmlab calibrate sessions/<id>
+  ```
+- **Serve** recordings to the web terminal, then open http://127.0.0.1:5173. The server listens on 127.0.0.1:8765 and refuses a non-local address without `--allow-remote`.
+  ```
+  python3 -m mmlab serve --sessions sessions
+  npm --prefix web run dev
+  ```
+  With no recordings of your own, use `--sessions fixtures/sessions`.
+- **Live:** with both running, open http://127.0.0.1:5173/?mode=live (add `&product=SOL-USD` for another product). The paper bot runs on the live Coinbase book through the same engine as replay, and every live session is also recorded to `sessions/<UTC>-live-<products>/`.
+- **Demo host:** the public copy is replay only, on one small VPS with Caddy and Docker Compose. It refuses live mode, limits streams per visitor and in total, and serves `/api/health`. Setup, limits and the pre-launch checks are in [deploy/README.md](deploy/README.md):
+  ```
+  MMLAB_DOMAIN=lab.example.com docker compose -f deploy/compose.yaml up -d --build
+  ```
 
 ---
 
