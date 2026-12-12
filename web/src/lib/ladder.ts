@@ -56,6 +56,9 @@ export function ladderRows(b: BookFrame, aggStr: string, n: number, center: bigi
   let c = center ?? top;
   const idx = Number((c - top) / agg) + Math.floor(n / 2);
   if (idx < third || idx > n - third) c = top;
+  // The kept centre is only a steadiness aid: if either touch would fall off the ladder, recentre.
+  const off = (k: bigint | undefined) => k != null && (k > c + half * agg || k < c - (BigInt(n) - 1n - half) * agg);
+  if (off(bk[0]) || off(ak[0])) c = top;
   const cum = (keys: bigint[], m: Map<bigint, bigint>) => { let s = 0n; const r = new Map<bigint, number>(); for (const k of keys) { s += m.get(k)!; r.set(k, Number(s) / 10 ** sd); } return r; };
   const cb = cum(bk, bm), ca = cum(ak, am);
   const deepB = bk[bk.length - 1], deepA = ak[ak.length - 1];
