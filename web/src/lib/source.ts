@@ -23,6 +23,18 @@ export function sourceFromSearch(search: string): { mode: Mode; product: string 
   return { mode: q.get('mode') === 'live' ? 'live' : 'replay', product: q.get('product') || DEFAULT_LIVE_PRODUCT };
 }
 
+/** The replayed session the page URL names (`?session=<id>`), if any. */
+export const sessionFromSearch = (search: string): string | null => new URLSearchParams(search).get('session') || null;
+
+/** The query string that reproduces a source: live keeps mode and product, replay keeps the session. */
+export function searchFor(s: Source | null, search: string): string {
+  const q = new URLSearchParams(search);
+  q.delete('mode'); q.delete('product'); q.delete('session');
+  if (s?.kind === 'live') { q.set('mode', 'live'); q.set('product', s.product); } else if (s) q.set('session', s.session);
+  const qs = q.toString();
+  return qs ? `?${qs}` : '';
+}
+
 /** The server's hello decides the mode; before it arrives, the mode that was asked for. */
 export const modeOf = (hello: Hello | null, asked: Mode): Mode => hello?.mode ?? asked;
 

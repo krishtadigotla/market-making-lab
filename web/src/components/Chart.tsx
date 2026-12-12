@@ -62,7 +62,7 @@ export function Chart({ series, quotes = [], fills = [], gaps, time, start, wind
     const steps = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000];
     const tstep = steps.find((s) => span / s <= 6) ?? 1800000;
     ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
-    for (let t = Math.ceil(t0 / tstep) * tstep; t <= t1; t += tstep) { const x = Math.round(X(t)) + 0.5; ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke(); ctx.fillText(utc(t).slice(0, 8), x, H - 4); }
+    for (let t = Math.ceil(t0 / tstep) * tstep; t <= t1; t += tstep) { const x = Math.round(X(t)) + 0.5; ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, padT + ph); ctx.stroke(); if (x >= 28 && x <= pw - 28) ctx.fillText(utc(t).slice(0, 8), x, H - 4); } // a label that would be clipped at an edge is left off; its gridline stays
     // gap windows
     for (const g of gaps) {
       const a = X(Math.max(g.t0 ?? t0, t0)), b = X(Math.min(g.t1 ?? t1, t1)); if (b < 0 || a > pw) continue;

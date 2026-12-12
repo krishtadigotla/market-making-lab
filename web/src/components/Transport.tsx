@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { int } from '../lib/format';
+import { int, utc } from '../lib/format';
 import type { GapWindow, SeriesPoint, Trade } from '../lib/stream';
 
 /** The server clamps speed to 0.25–64× (stream format v1). */
@@ -30,7 +30,7 @@ export const Readout = ({ pos, total }: Pick<TransportProps, 'pos' | 'total'>) =
  * V3: session timeline over release positions. It draws only what has streamed in this
  * connection (mid path, trade counts, gaps): the stream carries no whole-session overview.
  */
-export function Timeline({ series, trades, gaps, pos, total, onSeek }: { series: SeriesPoint[]; trades: Trade[]; gaps: GapWindow[]; pos: number; total: number; onSeek: (pos: number) => void }) {
+export function Timeline({ series, trades, gaps, pos, total, onSeek, startUs = null, endUs = null }: { series: SeriesPoint[]; trades: Trade[]; gaps: GapWindow[]; pos: number; total: number; onSeek: (pos: number) => void; startUs?: number | null; endUs?: number | null }) {
   const wrap = useRef<HTMLDivElement>(null), cv = useRef<HTMLCanvasElement>(null);
   const [w, setW] = useState(0);
   const H = 56;
@@ -61,7 +61,14 @@ export function Timeline({ series, trades, gaps, pos, total, onSeek }: { series:
       for (const p of series) { if ('brk' in p) { on = false; continue; } const x = X(p.pos), y = Y(p.mid); if (on) ctx.lineTo(x, y); else { ctx.moveTo(x, y); on = true; } }
       ctx.stroke();
     }
-    if (px < w - 140) { ctx.fillStyle = v('--muted'); ctx.font = '11px "IBM Plex Sans", sans-serif'; ctx.textAlign = 'right'; ctx.fillText('not streamed yet', w - 6, 14); }
+    // The axis is recorded messages, not time: only its two ends have a known clock time (recorder start and end).
+    ctx.fillStyle = v('--muted'); ctx.font = '11px "IBM Plex Mono", monospace';
+    const startL = startUs != null ? `${utc(startUs / 1000)} UTC` : '', endL = endUs != null ? `${utc(endUs / 1000)} UTC` : '';
+    ctx.textAlign = 'left'; if (startL) ctx.fillText(startL, 4, H - 4);
+    ctx.textAlign = 'right'; if (endL) ctx.fillText(endL, w - 4, H - 4);
+    ctx.font = '11px "IBM Plex Sans", sans-serif'; ctx.textAlign = 'left';
+    const nsX = px + 8; // just right of the playhead: the part of the axis this connection has not received
+    if (nsX + ctx.measureText('not streamed yet').width < w - 4) ctx.fillText('not streamed yet', nsX, 12);
     ctx.fillStyle = v('--ours'); ctx.fillRect(Math.round(px) - 1, 0, 2, H);
   }, [series, trades, gaps, pos, total, w]);
 
@@ -81,7 +88,7 @@ export function Timeline({ series, trades, gaps, pos, total, onSeek }: { series:
       }}
       onPointerDown={(e) => { drag.current = true; (e.target as Element).setPointerCapture(e.pointerId); seekAt(e.clientX); }}
       onPointerMove={(e) => { if (drag.current) seekAt(e.clientX); }} onPointerUp={() => { drag.current = false; }}>
-      <canvas ref={cv} style={{ width: '100%', height: H }} role="img" aria-label="Session timeline by recorded message: streamed mid path, trade counts, feed gaps and the playhead" />
+      <canvas ref={cv} style={{ width: '100%', height: H }} role="img" aria-label="Session timeline by recorded message: streamed mid path, trade counts, feed gaps and the playhead" title={startUs != null && endUs != null ? `Recorder start ${utc(startUs / 1000)} UTC → end ${utc(endUs / 1000)} UTC (local clock, /api/sessions). The axis is recorded messages, not time.` : undefined} />
     </div>
   );
 }
