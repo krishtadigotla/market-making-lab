@@ -74,3 +74,30 @@ def test_finished_replay_ends_when_the_viewer_disconnects():
         ws.leave.set()
         await _ends(task)
     asyncio.run(go())
+
+
+class BinaryFrameThenGone(GoneAfter):
+    """After the controls, one binary frame: Starlette's receive_text raises KeyError('text') on it."""
+
+    async def receive_text(self):
+        await asyncio.sleep(self.delay)
+        if self.msgs:
+            return self.msgs.pop(0)
+        raise KeyError("text")
+
+
+class ErrorReplyFails(GoneAfter):
+    """Sends a non-JSON control, then is gone before the MM-API-003 reply can be sent."""
+
+    async def send_json(self, f):
+        if f.get("type") == "error":
+            raise RuntimeError("socket already closed")
+        self.sent.append(f)
+
+
+def test_a_paused_replay_ends_however_the_control_reader_stops():
+    # Found by the /gstack-ship pass-2 review: the first fix only woke the player on WebSocketDisconnect.
+    _run(BinaryFrameThenGone([{"type": "control", "action": "pause"}]))
+    ws = ErrorReplyFails([{"type": "control", "action": "pause"}])
+    ws.msgs.append("not json")
+    _run(ws)

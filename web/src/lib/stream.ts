@@ -175,11 +175,6 @@ export class StreamModel {
     if (this.series.length > KEEP_SERIES) this.series.splice(0, this.series.length - KEEP_SERIES);
   }
 
-  /**
-   * Called when a seek to `target` is sent. The server's state becomes "just before target", so
-   * everything received at or after it is dropped (it will stream again), and a forward jump
-   * leaves a hole in the chart instead of a line across data that was never shown.
-   */
   /** A seek target within the recording: seek(records) already leaves the state at the last record. */
   clampSeek(target: number): number {
     const t = Math.max(0, Math.round(target));
@@ -187,6 +182,11 @@ export class StreamModel {
     return n != null ? Math.min(t, n) : t;
   }
 
+  /**
+   * Called when a seek to `target` is sent. The server's state becomes "just before target", so
+   * everything received at or after it is dropped (it will stream again), and a forward jump
+   * leaves a hole in the chart instead of a line across data that was never shown.
+   */
   seek(target: number): void {
     target = this.clampSeek(target);
     const keep = <T extends { pos: number }>(a: T[]) => a.filter((x) => x.pos < target);

@@ -426,21 +426,22 @@ class ReplaySession:
         return fb.status_frame(playing=self.playing and not ended, speed=self.speed, progress=progress)
 
     async def _read_controls(self) -> None:
-        while True:
-            try:
+        # However the reader stops (disconnect, a binary frame, a failed reply), a paused or finished player waits on
+        # controls and sends nothing, so it would never notice and would hold its slot forever: wake it to end.
+        try:
+            while True:
                 text = await self.ws.receive_text()
-            except WebSocketDisconnect:
-                # A paused or finished player waits on controls and sends nothing, so it would never notice the
-                # client is gone and would hold its slot forever: wake it so it ends the session.
-                self.closed = True
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    await self.ws.send_json(error_frame("MM-API-003", "control frame is not JSON", "send {\"type\":\"control\",...}"))
+                    continue
+                await self.controls.put(msg)
                 self._control_arrived.set()
-                return
-            try:
-                msg = json.loads(text)
-            except json.JSONDecodeError:
-                await self.ws.send_json(error_frame("MM-API-003", "control frame is not JSON", "send {\"type\":\"control\",...}"))
-                continue
-            await self.controls.put(msg)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            self.closed = True
             self._control_arrived.set()
 
     async def _wait(self, timeout: float | None) -> bool:
