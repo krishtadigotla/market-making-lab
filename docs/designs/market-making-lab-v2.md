@@ -237,6 +237,30 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 - Decimals for ETH-USD and SOL-USD confirmed at 2/8 (`config/products.toml` now `verified = true`).
 - **To decide the headline product:** a ≥ 2-hour ETH-USD recording (and SOL-USD if one connection per symbol is cheap), then this spike plus the queue-model PnL.
 
+### Headline study: breakeven maker fee vs latency (results)
+`python3 -m mmlab lab <session>`. Execution sim with three queue models, default params (`config/bot.toml`), stored fee table (unverified). **Breakeven maker fee** = gross PnL / traded notional: the maker fee (negative = rebate) at which the run's total PnL is zero.
+
+**BTC-USD, the contrast** (`20261211T202401Z-btc-usd`, 156.5 valid minutes incl. the sleep hole; 0.001 BTC quotes, 0.01 BTC limit):
+
+| Latency | Fills/min (pess · prob · opt) | Breakeven maker fee, bps (pess · **prob** · opt) | 5 s edge, bps, primary [95% CI] |
+|---|---|---|---|
+| 50 ms | 37.1 · 44.6 · 62.0 | -0.31 · **-0.79** · -1.11 | -0.67 [-0.76, -0.58] |
+| 100 ms | 36.4 · 43.8 · 59.6 | -0.29 · **-0.77** · -1.03 | -0.66 [-0.75, -0.57] |
+| 250 ms | 30.5 · 37.6 · 51.8 | -0.29 · **-0.81** · -1.20 | -0.66 [-0.75, -0.57] |
+| 500 ms | 24.9 · 31.5 · 43.5 | -0.58 · **-0.79** · -1.11 | -0.66 [-0.75, -0.57] |
+| 1000 ms | 18.4 · 23.2 · 31.4 | -0.76 · **-0.83** · -1.25 | -0.77 [-0.88, -0.66] |
+
+- **BTC needs a ≈ 0.8 bps maker rebate at every latency.**
+  - The breakeven is flat from 50 ms to 1 s in the primary model (−0.77 to −0.83 bps).
+  - All three models are below zero at every latency.
+  - So it is not a latency problem: one-tick BTC loses to adverse selection whatever the speed.
+- **Latency changes how often you trade, not what each trade is worth:** primary fills fall from 44.6 to 23.2 per minute between 50 ms and 1 s.
+- This confirms the pessimistic-only spike, now with full queue models.
+- At the retail maker fee (50 bps, unverified), the primary run loses $978 in 2.6 hours at 50 ms. At the top tier (0 bps) it loses $15.
+- The band is wide here. The pessimistic model has the *least* negative breakeven, because it fills less and mostly on trade-throughs that are less toxic than front-of-queue fills. This confirms the plan's point that pessimistic is not automatically the low end.
+
+**ETH-USD (headline) and SOL-USD (secondary):** pending the 2-hour recordings started 04:33 UTC.
+
 ### hftbacktest: why it was not adopted (gate d6a, read 2026-12-11)
 Sources: hftbacktest docs (order_fill, data, latency and probability-queue tutorials) and its README.
 - **What it offers:** L2 queue models (Market-By-Price only). `RiskAverseQueueModel` advances queue position only on trades at the price, so cancels come from the tail. The `Prob` family (power / log) advances on size decreases by a probability function with f(0)=0 and f(1)=1. Latency is set per asset, for example as a multiple of feed latency.
