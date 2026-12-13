@@ -1,8 +1,12 @@
+from pathlib import Path
+
 from streamlit.testing.v1 import AppTest
+
+APP = str(Path(__file__).resolve().parents[1] / "app.py")  # newer Streamlit resolves relative paths from this file
 
 
 def _run():
-    return AppTest.from_file("app.py", default_timeout=60).run()
+    return AppTest.from_file(APP, default_timeout=60).run()
 
 
 def test_dashboard_renders_with_defaults():
