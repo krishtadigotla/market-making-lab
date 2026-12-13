@@ -63,7 +63,7 @@ def test_forwarded_header_from_an_untrusted_peer_is_ignored(root):
 
 
 def test_total_replay_cap_and_slot_release(root):
-    c = client(root, max_replays=1)
+    c = client(root, per_ip=1, max_replays=1)  # per_ip may not exceed the total
     with c.websocket_connect(STREAM, headers={"x-forwarded-for": "203.0.113.1"}) as ws:
         opened(ws)
         assert "replay busy" in refused(c, STREAM, {"x-forwarded-for": "203.0.113.2"})
@@ -91,3 +91,24 @@ def test_startup_indexes_missing_sessions_once(tmp_path):
     assert index_sessions(tmp_path) == [SID]
     assert checkpoints.load_index(tmp_path / SID) is not None
     assert index_sessions(tmp_path) == []
+
+
+def test_default_caps_four_streams_per_visitor_within_ten_in_total(root):
+    # The per-IP cap was 16 against a total of 10, so one visitor could take every replay slot.
+    from contextlib import ExitStack
+
+    from mmlab.ops.demo import MAX_REPLAYS, PER_IP
+    assert (PER_IP, MAX_REPLAYS) == (4, 10)
+    c = client(root)  # the defaults the deployed host runs with
+    a = {"x-forwarded-for": "203.0.113.7"}
+    with ExitStack() as stack:
+        for _ in range(PER_IP):
+            opened(stack.enter_context(c.websocket_connect(STREAM, headers=a)))
+        assert "max 4" in refused(c, STREAM, a)
+        opened(stack.enter_context(c.websocket_connect(STREAM, headers={"x-forwarded-for": "198.51.100.9"})))
+
+
+@pytest.mark.parametrize("per_ip,max_replays", [(11, 10), (0, 10)])
+def test_inconsistent_caps_are_refused_at_startup(root, per_ip, max_replays):
+    with pytest.raises(ValueError, match="per-ip"):
+        build_app(root, [CADDY], per_ip=per_ip, max_replays=max_replays)

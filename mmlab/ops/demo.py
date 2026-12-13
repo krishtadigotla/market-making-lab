@@ -6,8 +6,8 @@ It wraps the normal app (``mmlab.api.server.create_app``) for a public box behin
   (the app is GET-only), no login and no sandboxes.
 - **Real client IPs (D12).** ``X-Forwarded-For`` is trusted only from the proxy addresses
   given in ``trusted_proxies``; anyone else's header is ignored.
-- **Limits (D5, D13).** At most ``per_ip`` WebSockets per client IP and ``max_replays``
-  concurrent replay streams in total. A refused stream is accepted and closed at once
+- **Limits (D5, D13).** At most ``per_ip`` (4) WebSockets per client IP and ``max_replays`` (10)
+  concurrent replay streams in total; ``per_ip`` must not exceed ``max_replays``. A refused stream is accepted and closed at once
   with code 1013 ("try again later") and a reason, so the browser can say why.
 - **Health (D14).** ``GET /api/health``: 200 when at least one session is replayable,
   else 503.
@@ -28,7 +28,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from mmlab.api import checkpoints
 from mmlab.api.server import create_app, list_sessions
 
-PER_IP = 16  # D13
+PER_IP = 4  # D13, amended 2026-12-12: 16 exceeded MAX_REPLAYS, so one visitor could take every slot
 MAX_REPLAYS = 10  # D5 Replay-tab engines; every demo stream is one replay engine
 CLOSE_TRY_AGAIN = 1013
 
@@ -48,6 +48,9 @@ class DemoGuard:
     """ASGI middleware: replay-only and connection limits for WebSocket streams."""
 
     def __init__(self, app, per_ip: int = PER_IP, max_replays: int = MAX_REPLAYS):
+        if not 1 <= per_ip <= max_replays:
+            raise ValueError(f"--per-ip ({per_ip}) must be between 1 and --max-replays ({max_replays}): "
+                             "otherwise one visitor can hold every replay slot")
         self.app, self.per_ip, self.max_replays = app, per_ip, max_replays
         self.by_ip: dict[str, int] = {}
         self.total = 0

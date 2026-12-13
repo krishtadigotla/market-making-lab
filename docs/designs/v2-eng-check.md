@@ -865,6 +865,7 @@ State: approved
 Actual answer: A) Apply this change (D13, answered 2026-12-12)
 Accepted scope: Per-IP WebSocket cap 16; total stays 200. The N+1 test checks that the 17th connection from one IP is refused (1013).
 History: D5's 4 per IP superseded by D13.
+Amended 2026-12-12 (owner): per-IP cap back to 4. The demo's total is 10 concurrent replays (every demo stream is a replay), so 16 per IP let one visitor take every slot. `DemoGuard` now refuses to start unless 1 ≤ per-IP ≤ max-replays; the 5th stream from one IP is refused (1013).
 
 ### O5: health check, outage alert and log rotation (outside #17)
 Finding: outside #17 — Medium, 8/10 (no health route in `mmlab/api/server.py`; Docker's default json-file log driver does not rotate) — reviewer: native subagent

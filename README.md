@@ -184,7 +184,7 @@ npm --prefix web ci            # web app; Node version in web/.nvmrc
   ```
   With no recordings of your own, use `--sessions fixtures/sessions`.
 - **Live:** with both running, open http://127.0.0.1:5173/?mode=live (add `&product=SOL-USD` for another product). The paper bot runs on the live Coinbase book through the same engine as replay, and every live session is also recorded to `sessions/<UTC>-live-<products>/`.
-- **Demo host:** the public copy is replay only, on one small VPS with Caddy and Docker Compose. It refuses live mode, limits streams per visitor and in total, and serves `/api/health`. Setup, limits and the pre-launch checks are in [deploy/README.md](deploy/README.md):
+- **Demo host:** the public copy is replay only, on one small VPS with Caddy and Docker Compose. It refuses live mode, allows at most 4 streams per visitor IP and 10 replays in total (beyond that a stream is closed with code 1013, "try again later"), and serves `/api/health`. Setup, limits and the pre-launch checks are in [deploy/README.md](deploy/README.md):
   ```
   MMLAB_DOMAIN=lab.example.com docker compose -f deploy/compose.yaml up -d --build
   ```
