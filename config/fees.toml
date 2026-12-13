@@ -1,0 +1,82 @@
+# Coinbase Advanced spot fee schedule (US), copied into each recording's meta.json at record time.
+# Replay uses the table stored with the session. A session whose stored table is unverified is
+# replayed with this file instead when this file is verified (labelled "superseded" in the output).
+#
+# source: https://www.coinbase.com/advanced-portfolio/fees, read 2026-12-12 by the owner from a
+#   US account's view of the PUBLISHED public schedule (the page refuses automated access).
+# retail = Intro, the owner's actual tier ($0 of $10K 30-day volume).
+# top    = VIP 8, the best published rates. No published tier has a negative maker fee (no rebate).
+# Only maker fees enter PnL: the bot is post-only and never takes liquidity.
+
+retrieved = "2026-12-12"
+verified = true
+source = "https://www.coinbase.com/advanced-portfolio/fees (published US Advanced spot schedule, read 2026-12-12)"
+
+[tiers.retail]   # = Intro
+maker_bps = 50.0
+taker_bps = 90.0
+
+[tiers.top]      # = VIP 8
+maker_bps = 0.0
+taker_bps = 2.0
+
+# The full published ladder, best tier first.
+[[ladder]]
+name = "VIP 8"
+maker_bps = 0.0
+taker_bps = 2.0
+
+[[ladder]]
+name = "VIP 7"
+maker_bps = 0.0
+taker_bps = 2.25
+
+[[ladder]]
+name = "VIP 6"
+maker_bps = 0.0
+taker_bps = 2.5
+
+[[ladder]]
+name = "VIP 5"
+maker_bps = 0.0
+taker_bps = 3.0
+
+[[ladder]]
+name = "VIP 4"
+maker_bps = 0.0
+taker_bps = 4.0
+
+[[ladder]]
+name = "VIP 3"
+maker_bps = 1.0
+taker_bps = 5.0
+
+[[ladder]]
+name = "VIP 2"
+maker_bps = 4.0
+taker_bps = 6.0
+
+[[ladder]]
+name = "VIP 1"
+maker_bps = 6.0
+taker_bps = 10.0
+
+[[ladder]]
+name = "Advanced 3"
+maker_bps = 10.0
+taker_bps = 15.0
+
+[[ladder]]
+name = "Advanced 2"
+maker_bps = 15.0
+taker_bps = 30.0
+
+[[ladder]]
+name = "Advanced 1"
+maker_bps = 35.0
+taker_bps = 75.0
+
+[[ladder]]
+name = "Intro"
+maker_bps = 50.0
+taker_bps = 90.0
