@@ -115,6 +115,94 @@
 - **Depends on:** the live-hosting slice gate above.
 
 
+### Paper order ticket and B/S/C hotkeys (v2, deferred from plan)
+
+**What:** An order ticket in the terminal that sends paper orders into the visitor's own sandbox book, with B (buy), S (sell) and C (cancel) hotkeys. Paper only, never real orders.
+
+**Why:** The plan's interactive milestone; stream format v1.1 already reserves `order`, `cancel`, `cancel_all` and `params` (MM-API-005).
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** M
+**Priority:** P1
+
+### Fill detail rail (v2, deferred from plan)
+
+**What:** A side rail that opens on a fill and shows its queue position, the queue model that filled it, fee and markouts at each horizon.
+
+**Why:** The plan's drill-down from a fill to why it happened.
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** S
+**Priority:** P1
+
+### Session lifecycle: REC, Start/Stop, summary, Export JSON (v2, deferred from plan)
+
+**What:** REC indicator, Start/Stop recording from the UI, an end-of-session summary, and Export JSON of the session's fills and PnL.
+
+**Why:** Recording is CLI-only today (`mmlab record`).
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** M
+**Priority:** P1
+
+### axe accessibility check in CI (v2, deferred from plan)
+
+**What:** Run axe on the built terminal in CI and fail on serious violations.
+
+**Why:** The plan's accessibility gate; contrast is unit-tested today but not the whole page.
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** S
+**Priority:** P1
+
+### mmlab.toml / measured.toml / --set (v2, deferred from plan)
+
+**What:** One config file plus a measured-values file, with `--set key=value` overrides on the CLI.
+
+**Why:** Config is split across config/*.toml today.
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** M
+**Priority:** P1
+
+### Generated TS stream types and a drift check (v2, deferred from plan)
+
+**What:** Generate the web's stream frame types from the Python definitions and fail CI when they drift.
+
+**Why:** Types are hand-written on both sides today.
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** S
+**Priority:** P1
+
+### Docs map (v2, deferred from plan)
+
+**What:** One page that maps every doc (design, errors, README, study) and says which is the source of truth for what.
+
+**Why:** Docs grew across lanes.
+
+**Context:** Deferred from plan: docs/designs/market-making-lab-v2.md (/gstack-ship plan audit, 2026-12-12: NOT DONE, shipped and deferred by the owner).
+
+**Effort:** S
+**Priority:** P1
+
+### Live stream ends silently on a server-side control failure (v2, from /gstack-ship review)
+
+**What:** When a live viewer's control reader dies of anything other than a disconnect (for example `hub.control` re-raising the recorder's disk error on KILL), `live_stream` returns quietly: no MM-API error frame, a normal 1000 close, and the reader's exception is only logged as "Task exception was never retrieved". Read `reader.exception()` once the reader is done; if it isn't a WebSocketDisconnect, log it, send an error frame (e.g. MM-API-003 "controls unavailable"), and close with 1011. Also catch errors around `hub.control` so a failed kill/resume is reported and the reader keeps running.
+
+**Why:** On a disk failure the viewer sees a clean end, not "your KILL could not be recorded", and the KILL had no effect.
+
+**Context:** Informational finding from the final-head Red Team review of 2b1510f (2026-12-12), `mmlab/api/server.py:303`. Live is localhost-only, so not a blocker.
+
+**Effort:** S
+**Priority:** P1
+
 ## Completed
 - QA run 2 UI items (2026-12-12): LIVE top bar kept ⌘K and ? off-screen at 1280 px (ISSUE-003); the "holds N fills" note widened the PnL components table and clipped USD (ISSUE-004); a forward seek kept pre-seek rows in Our fills and Time & sales (ISSUE-005); Lab tab copy said the engine was unbuilt.
 - QA 2026-12-12: KILL clipped at the 1280 px fallback (ISSUE-001, 1c5fa6d); forward seek mixed old and new state with no "seeking…" (ISSUE-002, 0208e4c).

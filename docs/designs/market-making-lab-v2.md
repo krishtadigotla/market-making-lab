@@ -239,6 +239,8 @@ The bot's frames (`quotes`, `fill`, `markout`, `pnl`, `markouts`, `desk`, `risk`
 - `bot=0` on a live stream hides the bot's frames for that client only (`hello.bot` is null, and kill/resume return `MM-API-003`). The shared hub always runs the bot.
 - If the live engine fails, the hub stops, the recording is finalized, and clients get `MM-API-007` and then `status: ended`.
 - In replay, a malformed `seek` / `speed` value returns `MM-API-003` instead of dropping the stream.
+- A control frame that is not a JSON object (`[]`, `1`, binary, very deep nesting) returns `MM-API-003`; the stream keeps going (2026-12-12). A binary frame ends a replay session. If a live client's control reader dies for any other reason, that client's live stream ends rather than streaming past a KILL that can no longer arrive: the UI should treat that close like any other and reconnect.
+- A replay stays correct after any number of controls (unplayed events wait in one flat queue; before 2026-12-12 ~1000 controls crashed it).
 
 **Smoke test on the real feed** (2026-12-12 05:44 UTC, ETH-USD, 20 s): `connecting` → `live`, feed latency 23–43 ms, 232 `book` and 127 `quotes` frames, 1 primary paper fill, session recorded and finalized.
 
